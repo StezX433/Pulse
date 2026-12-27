@@ -41,7 +41,10 @@ func (e env) start(name string, concurrency int, handlers handler.Registry) (sto
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		New(q, store.New(e.db), handlers, slog.New(slog.DiscardHandler), concurrency).Run(ctx)
+		New(q, store.New(e.db), handlers, slog.New(slog.DiscardHandler), Config{
+			Concurrency: concurrency,
+			Backoff:     func(int) time.Duration { return time.Minute },
+		}).Run(ctx)
 	}()
 	stop = sync.OnceFunc(func() {
 		cancel()
@@ -150,6 +153,7 @@ func TestSavesOutcomes(t *testing.T) {
 	timesOut := e.addTask("sleep", `{"seconds": 60}`)
 	e.exec("update tasks set timeout_seconds = 1 where id = $1", timesOut)
 	e.send(defaultStream, timesOut)
+	e.exec("update tasks set max_attempts = 1")
 	e.start("w", 4, handlers)
 	e.waitFor("the queue is empty", e.queueIsEmpty)
 
@@ -168,6 +172,55 @@ func TestSavesOutcomes(t *testing.T) {
 		if got := e.outcome(id); got != want {
 			t.Errorf("got %+v, want %+v", got, want)
 		}
+	}
+}
+
+func TestRetriesUntilAttemptsRunOut(t *testing.T) {
+	e := newEnv(t)
+	e.start("w", 1, handler.Registry{"fail": func(context.Context, json.RawMessage) (any, error) {
+		return nil, errors.New("not today")
+	}})
+	id := e.addTask("fail", `{}`)
+	e.exec("update tasks set max_attempts = 3")
+
+	for attempt := 1; attempt <= 3; attempt++ {
+		e.send(defaultStream, id)
+		e.waitFor("the attempt has failed", func() bool {
+			o := e.outcome(id)
+			return o.attempt == attempt && o.status != "RUNNING"
+		})
+
+		want := outcome{status: "RETRYING", err: "not today", attempt: attempt}
+		if attempt == 3 {
+			want.status = "DEAD_LETTER"
+		}
+		if got := e.outcome(id); got != want {
+			t.Fatalf("got %+v, want %+v", got, want)
+		}
+
+		var waitsAMinute, finished bool
+		err := e.db.QueryRow(t.Context(), `
+			select run_at between now() + interval '50 seconds' and now() + interval '1 minute',
+				finished_at is not null
+			from tasks`).Scan(&waitsAMinute, &finished)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if retrying := attempt < 3; (retrying && !waitsAMinute) || finished == retrying {
+			t.Errorf("attempt %d: waits a minute: %t, finished: %t", attempt, waitsAMinute, finished)
+		}
+		if attempt < 3 {
+			// What the scheduler does when the retry is due.
+			e.exec("update tasks set status = 'QUEUED', queued_at = now()")
+		}
+	}
+
+	var errorCount int
+	if err := e.db.QueryRow(t.Context(), "select count(error) from task_events").Scan(&errorCount); err != nil {
+		t.Fatal(err)
+	}
+	if errorCount != 3 {
+		t.Errorf("history has %d errors, want one for each of the 3 failures", errorCount)
 	}
 }
 

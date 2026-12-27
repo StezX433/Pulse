@@ -29,12 +29,23 @@ type Engine struct {
 	store    *store.Store
 	handlers handler.Registry
 	log      *slog.Logger
+	cfg      Config
 	// slots holds one item for each running task.
 	slots chan struct{}
 }
 
-func New(q *queue.Queue, s *store.Store, h handler.Registry, log *slog.Logger, concurrency int) *Engine {
-	return &Engine{queue: q, store: s, handlers: h, log: log, slots: make(chan struct{}, concurrency)}
+type Config struct {
+	// Concurrency is how many tasks run at the same time.
+	Concurrency int
+	// Backoff returns how long to wait before a retry, given how many times the task has failed.
+	Backoff func(failures int) time.Duration
+}
+
+func New(q *queue.Queue, s *store.Store, h handler.Registry, log *slog.Logger, cfg Config) *Engine {
+	return &Engine{
+		queue: q, store: s, handlers: h, log: log, cfg: cfg,
+		slots: make(chan struct{}, cfg.Concurrency),
+	}
 }
 
 // Run runs tasks until ctx is cancelled, then waits for the running ones to finish.
@@ -158,7 +169,9 @@ func (e *Engine) execute(ctx context.Context, task store.Task, log *slog.Logger)
 		}
 	}
 	if runErr != nil {
-		err = e.store.Fail(ctx, task, runErr.Error())
+		var status string
+		status, err = e.store.Fail(ctx, task, runErr.Error(), e.cfg.Backoff(task.Tries))
+		log = log.With("status", status)
 	}
 
 	switch {
