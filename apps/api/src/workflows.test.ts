@@ -171,3 +171,57 @@ test('a run fills in its input, and is refused if a value is missing', async () 
   );
   expect(payloads).toEqual([{ url: 'x' }, from('input.other'), from('first.url')]);
 });
+
+describe('replaying a step', () => {
+  const setStep = (step: string, status: string, attempt = 1) =>
+    pool.query('update tasks set status = $2, attempt = $3 where workflow_step = $1', [
+      step,
+      status,
+      attempt,
+    ]);
+
+  async function startReport(): Promise<{ run: Run; processId: string }> {
+    const { id } = await createReport();
+    const { body: run } = await post<Run>(`/workflows/${id}/runs`);
+    return { run, processId: run.tasks.find((t) => t.workflowStep === 'process')!.id };
+  }
+
+  test('continues the run and gives skipped steps another chance', async () => {
+    const { run, processId } = await startReport();
+    await setStep('download', 'COMPLETED');
+    await setStep('validate', 'COMPLETED');
+    await setStep('process', 'DEAD_LETTER');
+    await setStep('notify', 'SKIPPED', 0);
+    await pool.query("update workflow_runs set status = 'FAILED', finished_at = now()");
+    await pool.query('update tasks set advanced_at = now()');
+
+    expect((await post(`/tasks/${processId}/replay`)).status).toBe(200);
+    const { body } = await get<Run>(`/runs/${run.id}`);
+    expect(body).toMatchObject({ status: 'RUNNING', finishedAt: null });
+    expect(body.tasks.map((task) => task.status)).toEqual([
+      'COMPLETED',
+      'COMPLETED',
+      'PENDING',
+      'BLOCKED',
+    ]);
+    const { rows } = await pool.query<{ step: string }>(
+      'select workflow_step as step from tasks where advanced_at is null order by 1',
+    );
+    expect(rows.map(({ step }) => step)).toEqual(['notify', 'process']);
+  });
+
+  test('is refused if it cannot help, and changes nothing', async () => {
+    const { run, processId } = await startReport();
+    await pool.query("update workflow_runs set status = 'FAILED'");
+
+    await setStep('process', 'DEAD_LETTER', 0);
+    const neverRan = await post<ErrorBody>(`/tasks/${processId}/replay`);
+    expect([neverRan.status, neverRan.body.error.code]).toEqual([409, 'task_not_replayable']);
+    expect((await get<Run>(`/runs/${run.id}`)).body.status).toBe('FAILED');
+
+    await setStep('process', 'DEAD_LETTER', 1);
+    await pool.query('update workflow_runs set cancel_requested_at = now()');
+    const cancelled = await post<ErrorBody>(`/tasks/${processId}/replay`);
+    expect([cancelled.status, cancelled.body.error.code]).toEqual([409, 'run_cancelled']);
+  });
+});
