@@ -3,6 +3,7 @@ import { nextRun } from '@pulse/shared';
 import type { FastifyInstance } from 'fastify';
 import { HttpError } from '../errors.js';
 import { storeJson } from '../json.js';
+import { isUniqueViolation } from '../names.js';
 import {
   newScheduleSchema,
   scheduleChangesSchema,
@@ -134,7 +135,7 @@ async function saveSchedule<T>(query: Promise<T>): Promise<T> {
   try {
     return await storeJson(query);
   } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === '23505') {
+    if (isUniqueViolation(error)) {
       throw new HttpError(409, 'schedule_name_taken', 'Another schedule already has this name');
     }
     throw error;

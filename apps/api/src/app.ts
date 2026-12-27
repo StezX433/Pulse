@@ -4,6 +4,7 @@ import { requireApiKey } from './auth/require-api-key.js';
 import { handleError } from './errors.js';
 import { scheduleRoutes } from './schedules/routes.js';
 import { taskRoutes } from './tasks/routes.js';
+import { workflowRoutes } from './workflows/routes.js';
 
 interface AppOptions {
   pool: Pool;
@@ -32,6 +33,7 @@ export function buildApp({ pool, logger = false }: AppOptions): FastifyInstance 
     requireApiKey(secured, pool);
     taskRoutes(secured, pool);
     scheduleRoutes(secured, pool);
+    workflowRoutes(secured, pool);
     done();
   });
 
