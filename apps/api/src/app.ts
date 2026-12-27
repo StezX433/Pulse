@@ -1,5 +1,6 @@
 import type { Pool } from '@pulse/db';
 import Fastify, { type FastifyInstance, type FastifyServerOptions } from 'fastify';
+import { requireApiKey } from './auth/require-api-key.js';
 import { handleError } from './errors.js';
 import { taskRoutes } from './tasks/routes.js';
 
@@ -26,7 +27,11 @@ export function buildApp({ pool, logger = false }: AppOptions): FastifyInstance 
     }
   });
 
-  taskRoutes(app, pool);
+  app.register((secured, _options, done) => {
+    requireApiKey(secured, pool);
+    taskRoutes(secured, pool);
+    done();
+  });
 
   return app;
 }
