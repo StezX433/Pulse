@@ -9,3 +9,4 @@ export {
   type TaskPriority,
   type TaskStatus,
 } from './task.js';
+export { findWorkflowProblems, type WorkflowProblem, type WorkflowStep } from './workflow.js';
