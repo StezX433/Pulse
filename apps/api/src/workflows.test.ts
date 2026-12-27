@@ -225,3 +225,59 @@ describe('replaying a step', () => {
     expect([cancelled.status, cancelled.body.error.code]).toEqual([409, 'run_cancelled']);
   });
 });
+
+test('GET /runs lists runs with filters and pages', async () => {
+  const report = await createReport();
+  const other = await post<Workflow>('/workflows', {
+    name: 'Other',
+    steps: [{ key: 'a', type: 'echo' }],
+  });
+  const start = async (id: string) => (await post<Run>(`/workflows/${id}/runs`)).body.id;
+  const first = await start(report.id);
+  const second = await start(report.id);
+  await start(other.body.id);
+  await pool.query("update workflow_runs set status = 'FAILED' where id = $1", [first]);
+
+  const list = async (query: string) =>
+    (await get<{ items: Run[]; nextCursor: string | null }>(`/runs?${query}`)).body;
+  const ids = ({ items }: { items: Run[] }) => items.map(({ id }) => id);
+  expect(ids(await list(`workflowId=${report.id}`))).toEqual([second, first]);
+  expect(ids(await list('status=FAILED'))).toEqual([first]);
+
+  const page = await list('limit=2');
+  expect(ids(await list(`limit=2&cursor=${page.nextCursor}`))).toEqual([first]);
+  expect((await get('/runs?status=NOPE')).status).toBe(400);
+});
+
+describe('POST /runs/:id/cancel', () => {
+  test('cancels waiting steps and asks running ones to stop', async () => {
+    const { id } = await createReport();
+    const { body: run } = await post<Run>(`/workflows/${id}/runs`);
+    await pool.query("update tasks set status = 'COMPLETED' where workflow_step = 'download'");
+    await pool.query("update tasks set status = 'RUNNING' where workflow_step = 'validate'");
+
+    const { status, body } = await post<Run>(`/runs/${run.id}/cancel`);
+    expect(status).toBe(202);
+    expect(body.cancelRequestedAt).not.toBeNull();
+    expect(body.tasks).toMatchObject([
+      { status: 'COMPLETED', cancelRequestedAt: null },
+      { status: 'RUNNING', cancelRequestedAt: expect.any(String) as string },
+      { status: 'CANCELLED' },
+      { status: 'CANCELLED' },
+    ]);
+  });
+
+  test('can be repeated, but not used on finished runs', async () => {
+    const { id } = await createReport();
+    const { body: run } = await post<Run>(`/workflows/${id}/runs`);
+    const cancel = () => post<ErrorBody>(`/runs/${run.id}/cancel`);
+    expect([(await cancel()).status, (await cancel()).status]).toEqual([202, 202]);
+
+    await pool.query("update workflow_runs set status = 'CANCELLED'");
+    expect((await cancel()).status).toBe(200);
+    await pool.query("update workflow_runs set status = 'COMPLETED'");
+    const refused = await cancel();
+    expect([refused.status, refused.body.error.code]).toEqual([409, 'run_not_cancellable']);
+    expect((await post(`/runs/${randomUUID()}/cancel`)).status).toBe(404);
+  });
+});
