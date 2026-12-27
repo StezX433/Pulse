@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/StezX433/Pulse/worker/internal/handler"
@@ -24,20 +25,63 @@ type Engine struct {
 	store    *store.Store
 	handlers handler.Registry
 	log      *slog.Logger
+	// slots holds one item for each running task.
+	slots chan struct{}
 }
 
-func New(q *queue.Queue, s *store.Store, h handler.Registry, log *slog.Logger) *Engine {
-	return &Engine{queue: q, store: s, handlers: h, log: log}
+func New(q *queue.Queue, s *store.Store, h handler.Registry, log *slog.Logger, concurrency int) *Engine {
+	return &Engine{queue: q, store: s, handlers: h, log: log, slots: make(chan struct{}, concurrency)}
 }
 
-// Run runs tasks until ctx is cancelled, then waits for the current task to finish.
+// Run runs tasks until ctx is cancelled, then waits for the running ones to finish.
 func (e *Engine) Run(ctx context.Context) {
-	for ctx.Err() == nil {
-		messages := e.read(ctx, 1)
-		for _, message := range messages {
-			// Tasks that have started are allowed to finish.
-			e.process(context.WithoutCancel(ctx), message)
+	var running sync.WaitGroup
+	defer running.Wait()
+
+	for {
+		// Only take messages that can start right away, and leave the rest for other workers.
+		free := e.takeSlots(ctx)
+		if free == 0 {
+			return
 		}
+		messages := e.read(ctx, free)
+		e.releaseSlots(free - len(messages))
+
+		for _, message := range messages {
+			running.Go(func() {
+				defer e.releaseSlots(1)
+				// Tasks that have started are allowed to finish.
+				e.process(context.WithoutCancel(ctx), message)
+			})
+		}
+	}
+}
+
+// takeSlots waits for a free slot, then takes all that are free. It returns 0 once ctx is cancelled.
+func (e *Engine) takeSlots(ctx context.Context) int {
+	select {
+	case e.slots <- struct{}{}:
+	case <-ctx.Done():
+		return 0
+	}
+	taken := 1
+	for {
+		select {
+		case e.slots <- struct{}{}:
+			taken++
+		default:
+			if ctx.Err() != nil {
+				e.releaseSlots(taken)
+				return 0
+			}
+			return taken
+		}
+	}
+}
+
+func (e *Engine) releaseSlots(n int) {
+	for range n {
+		<-e.slots
 	}
 }
 
