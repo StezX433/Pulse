@@ -9,6 +9,7 @@ const querySchema = z.strictObject({
   status: z.enum(TASK_STATUSES).optional(),
   type: taskTypeSchema.optional(),
   priority: z.enum(TASK_PRIORITIES).optional(),
+  scheduleId: z.uuid().optional(),
   limit: z.coerce.number().int().min(1).max(100).default(50),
   cursor: z.uuid().optional(),
 });
@@ -16,7 +17,8 @@ const querySchema = z.strictObject({
 /** Newest first. The cursor is the ID of the last task on the previous page. */
 export function listTasksRoute(app: FastifyInstance, pool: Pool) {
   app.get('/tasks', async (request) => {
-    const { limit, cursor, ...filters } = querySchema.parse(request.query);
+    const { limit, cursor, scheduleId, ...rest } = querySchema.parse(request.query);
+    const filters = { ...rest, ...(scheduleId && { schedule_id: scheduleId }) };
 
     const conditions: string[] = [];
     const values: unknown[] = [];
