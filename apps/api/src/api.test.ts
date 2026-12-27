@@ -311,3 +311,40 @@ describe('POST /tasks/:id/cancel', () => {
     expect((await cancel(randomUUID())).status).toBe(404);
   });
 });
+
+describe('POST /tasks/:id/replay', () => {
+  const replay = <T = TaskBody>(id: string) =>
+    call<T>({ method: 'POST', url: `/tasks/${id}/replay` });
+
+  test('queues a dead-letter task again with a full set of attempts', async () => {
+    const { id } = (await create({ type: 'echo', maxAttempts: 2 })).body;
+    await pool.query(
+      `update tasks set status = 'DEAD_LETTER', attempt = 2, error = 'failed',
+         finished_at = now(), run_at = now() - interval '1 day'`,
+    );
+
+    const { status, body } = await replay(id);
+    expect(status).toBe(200);
+    expect(body).toMatchObject({ status: 'PENDING', attempt: 2, error: null, finishedAt: null });
+    expect(Date.parse(body.runAt as string)).toBeGreaterThan(Date.now() - 60_000);
+
+    const nextFailure = async (attempt: number) => {
+      const { rows } = await pool.query<{ status: string }>(
+        `with failed as (update tasks set attempt = $1 returning tasks.*)
+         select status_after_failure(failed, false) as status from failed`,
+        [attempt],
+      );
+      return rows[0]!.status;
+    };
+    expect(await nextFailure(3)).toBe('RETRYING');
+    expect(await nextFailure(4)).toBe('DEAD_LETTER');
+  });
+
+  test('refuses other tasks', async () => {
+    const { id } = (await create({ type: 'echo' })).body;
+    const { status, body } = await replay<ErrorBody>(id);
+    expect(status).toBe(409);
+    expect(body.error.code).toBe('task_not_replayable');
+    expect((await replay(randomUUID())).status).toBe(404);
+  });
+});
