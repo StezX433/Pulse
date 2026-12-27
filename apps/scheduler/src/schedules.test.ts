@@ -113,3 +113,41 @@ test('ignores paused schedules', async () => {
   await pool.query('update schedules set paused_at = now()');
   expect(await runDueSchedules(pool)).toBe(0);
 });
+
+test('two schedulers create each task once', async () => {
+  await pool.query(`
+    insert into schedules (
+      name, cron, timezone, task_type, payload, priority, max_attempts, timeout_seconds, next_run_at
+    )
+    select 'schedule ' || n, '* * * * *', 'UTC', 'echo', '{}', 'default', 3, 300,
+      now() - interval '1 second'
+    from generate_series(1, 450) as n
+  `);
+  const counts = await Promise.all([runDueSchedules(pool), runDueSchedules(pool)]);
+
+  expect(counts[0] + counts[1]).toBe(450);
+  const { rows } = await pool.query(
+    'select count(*)::int as tasks, count(distinct schedule_id)::int as schedules from tasks',
+  );
+  expect(rows).toEqual([{ tasks: 450, schedules: 450 }]);
+});
+
+test('a scheduler that crashes halfway leaves nothing behind', async () => {
+  const id = await addSchedule('daily', '-1 second');
+  const before = await getSchedule(id);
+
+  // Fails after the task is created, but before the schedule moves on.
+  await pool.query(`
+    create function fail() returns trigger language plpgsql as $$ begin raise 'crash'; end $$;
+    create trigger fail before update on schedules for each row execute function fail();
+  `);
+  try {
+    await expect(runDueSchedules(pool)).rejects.toThrow('crash');
+  } finally {
+    await pool.query('drop function fail cascade');
+  }
+  expect((await pool.query('select 1 from tasks')).rowCount).toBe(0);
+  expect(await getSchedule(id)).toEqual(before);
+
+  expect(await runDueSchedules(pool)).toBe(1);
+});
