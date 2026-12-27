@@ -34,6 +34,7 @@ type Message struct {
 type Queue struct {
 	rdb      *redis.Client
 	consumer string
+	turn     int
 }
 
 // New creates the consumer group if needed. The consumer name must be unique to this worker.
@@ -60,15 +61,36 @@ func (q *Queue) createGroups(ctx context.Context) error {
 // error.
 func (q *Queue) Read(ctx context.Context, max int) ([]Message, error) {
 	var messages []Message
+	empty := make(map[string]bool, len(streams))
+
+	read := func(stream string, count int) error {
+		found, err := q.readStream(ctx, stream, count)
+		messages = append(messages, found...)
+		empty[stream] = len(found) < count
+		return err
+	}
+
+	// First give each stream its share.
+	shares := q.shares(max)
+	for _, stream := range streams {
+		if shares[stream] == 0 {
+			continue
+		}
+		if err := read(stream, shares[stream]); err != nil {
+			return messages, err
+		}
+	}
+	// Then use up any slots left over, highest priority first.
 	for _, stream := range streams {
 		if len(messages) == max {
 			break
 		}
-		found, err := q.readStream(ctx, stream, max-len(messages))
-		if err != nil {
+		if empty[stream] {
+			continue
+		}
+		if err := read(stream, max-len(messages)); err != nil {
 			return messages, err
 		}
-		messages = append(messages, found...)
 	}
 	return messages, nil
 }
