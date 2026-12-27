@@ -1,5 +1,8 @@
 import type { TaskPriority, TaskStatus } from '@pulse/shared';
 import { z } from 'zod';
+import { HttpError } from '../errors.js';
+
+export const taskIdSchema = z.object({ id: z.uuid() });
 
 export const taskTypeSchema = z
   .string()
@@ -57,4 +60,8 @@ function toTaskSummary(row: TaskSummaryRow) {
 
 export function toTask(row: TaskRow) {
   return { ...toTaskSummary(row), payload: row.payload, result: row.result };
+}
+
+export function taskNotFound(): HttpError {
+  return new HttpError(404, 'task_not_found', 'Task not found');
 }
