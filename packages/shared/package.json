@@ -9,5 +9,8 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     }
+  },
+  "dependencies": {
+    "croner": "^11.1.0"
   }
 }

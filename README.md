@@ -108,10 +108,16 @@ curl http://localhost:3000/tasks \
 | Endpoint                 | Purpose                                                              |
 | ------------------------ | -------------------------------------------------------------------- |
 | `POST /tasks`            | Create a task. Send an `Idempotency-Key` header to make retries safe |
-| `GET /tasks`             | List tasks, filtered by `status`, `type` or `priority`               |
+| `GET /tasks`             | List tasks, filtered by `status`, `type`, `priority` or `scheduleId` |
 | `GET /tasks/:id`         | Get a task and its history                                           |
 | `POST /tasks/:id/cancel` | Cancel a task. One that is running stops within a few seconds        |
 | `POST /tasks/:id/replay` | Run a `DEAD_LETTER` task again, with a full set of attempts          |
+| `POST /schedules`        | Create a schedule, which creates a task on each run                  |
+| `GET /schedules`         | List schedules                                                       |
+| `GET /schedules/:id`     | Get a schedule                                                       |
+| `PATCH /schedules/:id`   | Change a schedule. `task` is replaced as a whole                     |
+| `DELETE /schedules/:id`  | Delete a schedule, but keep the tasks it created                     |
+| `POST /schedules/:id/pause`, `/resume` | Stop and restart a schedule. Runs during a pause are not made up for |
 | `GET /health`            | Check that the API can reach the database. Needs no API key          |
 
 ### Task types
@@ -122,6 +128,8 @@ curl http://localhost:3000/tasks \
 | `sleep` | Waits for the number of seconds in the payload, such as `{"seconds": 5}` |
 
 Add your own in [`worker/internal/handler`](worker/internal/handler/builtin.go).
+
+[Schedules](docs/schedules.md) explains cron expressions, time zones and missed runs.
 
 Handlers can run more than once for the same task, so they must be safe to repeat. See
 [Reliability](docs/reliability.md) for what Pulse guarantees and how it recovers from failures.

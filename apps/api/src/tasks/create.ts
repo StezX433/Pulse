@@ -1,20 +1,15 @@
 import type { Pool } from '@pulse/db';
-import { TASK_PRIORITIES } from '@pulse/shared';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { HttpError } from '../errors.js';
-import { TASK_COLUMNS, taskTypeSchema, toTask, type TaskRow } from './model.js';
+import { storeJson } from '../json.js';
+import { TASK_COLUMNS, taskSettingsSchema, toTask, type TaskRow } from './model.js';
 
-const bodySchema = z.strictObject({
-  type: taskTypeSchema,
-  payload: z.record(z.string(), z.unknown()).default({}),
-  priority: z.enum(TASK_PRIORITIES).default('default'),
+const bodySchema = taskSettingsSchema.extend({
   runAt: z.iso
     .datetime({ offset: true })
     .transform((value) => new Date(value))
     .optional(),
-  maxAttempts: z.int().min(1).max(20).default(3),
-  timeoutSeconds: z.int().min(1).max(86_400).default(300),
 });
 
 const headersSchema = z.object({
@@ -42,8 +37,8 @@ async function insertTask(
   task: NewTask,
   idempotencyKey: string | undefined,
 ): Promise<TaskRow | undefined> {
-  try {
-    const { rows } = await pool.query<TaskRow>(
+  const { rows } = await storeJson(
+    pool.query<TaskRow>(
       `insert into tasks (
          type, payload, priority, run_at, max_attempts, timeout_seconds,
          idempotency_key, request_hash
@@ -61,18 +56,9 @@ async function insertTask(
         idempotencyKey,
         idempotencyKey === undefined ? null : JSON.stringify(task),
       ],
-    );
-    return rows[0];
-  } catch (error) {
-    if (isUnstorableJson(error)) {
-      throw new HttpError(
-        400,
-        'invalid_payload',
-        'The payload contains text that cannot be stored, such as a null character',
-      );
-    }
-    throw error;
-  }
+    ),
+  );
+  return rows[0];
 }
 
 async function findRepeatedTask(
@@ -99,11 +85,4 @@ async function findRepeatedTask(
 /** Converting to jsonb first makes the hash independent of key order. */
 function hashOf(parameter: string): string {
   return `sha256(convert_to(${parameter}::jsonb::text, 'UTF8'))`;
-}
-
-/** PostgreSQL's jsonb rejects some valid JSON: null characters and broken Unicode pairs. */
-function isUnstorableJson(error: unknown): boolean {
-  return (
-    error instanceof Error && 'code' in error && (error.code === '22P05' || error.code === '22P02')
-  );
 }
