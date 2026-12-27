@@ -21,7 +21,10 @@
     "test": "tsc -b && node scripts/test.js",
     "db:migrate": "tsc -b && node --env-file-if-exists=.env packages/db/dist/migrate-cli.js",
     "start:api": "tsc -b && node --env-file-if-exists=.env apps/api/dist/main.js",
-    "keys": "tsc -b && node --env-file-if-exists=.env apps/api/dist/auth/cli.js"
+    "keys": "tsc -b && node --env-file-if-exists=.env apps/api/dist/auth/cli.js",
+    "start:scheduler": "tsc -b && node --env-file-if-exists=.env apps/scheduler/dist/main.js",
+    "start:worker": "node --env-file-if-exists=.env scripts/worker.js",
+    "test:worker": "go -C worker test ./..."
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

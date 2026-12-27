@@ -1,3 +1,4 @@
+export { CONSUMER_GROUP, streamKey } from './queue.js';
 export {
   canTransition,
   isTerminal,
