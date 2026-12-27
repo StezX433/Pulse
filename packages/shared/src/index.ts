@@ -1,7 +1,7 @@
 export { CONSUMER_GROUP, streamKey } from './queue.js';
 export {
   canTransition,
-  isTerminal,
+  isFinished,
   statusesBefore,
   TASK_PRIORITIES,
   TASK_STATUSES,

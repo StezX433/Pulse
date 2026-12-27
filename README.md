@@ -60,6 +60,7 @@ stateDiagram-v2
     RUNNING --> CANCELLED
     RETRYING --> QUEUED
     RETRYING --> CANCELLED
+    DEAD_LETTER --> PENDING: replayed
 ```
 
 ## Technology
@@ -110,6 +111,7 @@ curl http://localhost:3000/tasks \
 | `GET /tasks`             | List tasks, filtered by `status`, `type` or `priority`               |
 | `GET /tasks/:id`         | Get a task and its history                                           |
 | `POST /tasks/:id/cancel` | Cancel a task that has not started                                   |
+| `POST /tasks/:id/replay` | Run a `DEAD_LETTER` task again, with a full set of attempts          |
 | `GET /health`            | Check that the API can reach the database. Needs no API key          |
 
 ### Task types
