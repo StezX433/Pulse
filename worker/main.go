@@ -3,10 +3,12 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -14,6 +16,10 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/StezX433/Pulse/worker/internal/config"
+	"github.com/StezX433/Pulse/worker/internal/engine"
+	"github.com/StezX433/Pulse/worker/internal/handler"
+	"github.com/StezX433/Pulse/worker/internal/queue"
+	"github.com/StezX433/Pulse/worker/internal/store"
 )
 
 const connectTimeout = 10 * time.Second
@@ -47,10 +53,32 @@ func run() error {
 	}
 	defer rdb.Close()
 
+	name, err := workerName()
+	if err != nil {
+		return err
+	}
+	tasks, err := queue.New(ctx, rdb, name)
+	if err != nil {
+		return err
+	}
+
+	// A second Ctrl+C stops the process at once.
+	context.AfterFunc(ctx, stop)
+
+	log = log.With("worker", name)
 	log.Info("worker started")
-	<-ctx.Done()
+	engine.New(tasks, store.New(db), handler.Builtin(), log).Run(ctx)
 	log.Info("worker stopped")
 	return nil
+}
+
+// workerName is readable, and unique even if a host runs several workers or restarts one.
+func workerName() (string, error) {
+	host, err := os.Hostname()
+	if err != nil {
+		return "", fmt.Errorf("read host name: %w", err)
+	}
+	return fmt.Sprintf("%s-%s", host, strings.ToLower(rand.Text()[:8])), nil
 }
 
 func connectPostgres(ctx context.Context, url string) (*pgxpool.Pool, error) {
