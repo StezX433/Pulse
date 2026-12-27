@@ -123,6 +123,8 @@ curl http://localhost:3000/tasks \
 | `GET /workflows/:id`     | Get a workflow                                                       |
 | `PUT /workflows/:id`     | Replace a workflow. Runs that already started are not affected       |
 | `DELETE /workflows/:id`  | Delete a workflow, but keep its runs                                 |
+| `POST /workflows/:id/runs` | Start a workflow, with an optional `input`                         |
+| `GET /runs/:id`          | Get a run and the state of its steps                                 |
 | `GET /health`            | Check that the API can reach the database. Needs no API key          |
 
 ### Task types

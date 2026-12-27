@@ -1,4 +1,5 @@
 import type { Pool } from '@pulse/db';
+import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest';
 import { startTestApi, type ErrorBody, type TestApi } from './testing.js';
 
@@ -20,6 +21,13 @@ interface Workflow {
   id: string;
   name: string;
   steps: unknown[];
+}
+
+interface Run {
+  id: string;
+  status: string;
+  tasks: { id: string; workflowStep: string; status: string; dependsOn: string[] }[];
+  [field: string]: unknown;
 }
 
 const post = <T>(url: string, payload?: object) =>
@@ -92,5 +100,51 @@ describe('workflow definitions', () => {
     expect((await get(url)).status).toBe(404);
     expect((await api.call({ method: 'PUT', url, payload })).status).toBe(404);
     expect((await api.call({ method: 'DELETE', url })).status).toBe(404);
+  });
+});
+
+describe('POST /workflows/:id/runs', () => {
+  test('creates a task for each step, and starts those that wait for nothing', async () => {
+    const workflow = await createReport();
+    const { status, body } = await post<Run>(`/workflows/${workflow.id}/runs`, {
+      input: { url: 'x' },
+    });
+    expect(status).toBe(201);
+    expect(body).toMatchObject({
+      workflowId: workflow.id,
+      workflowName: 'File report',
+      status: 'RUNNING',
+      input: { url: 'x' },
+      finishedAt: null,
+      tasks: [
+        { workflowStep: 'download', status: 'PENDING', dependsOn: [] },
+        { workflowStep: 'validate', status: 'BLOCKED', dependsOn: ['download'] },
+        { workflowStep: 'process', status: 'BLOCKED', priority: 'high', maxAttempts: 1 },
+        { workflowStep: 'notify', status: 'BLOCKED', dependsOn: ['validate', 'process'] },
+      ],
+    });
+    expect((await get(`/runs/${body.id}`)).body).toEqual(body);
+
+    const task = await get(`/tasks/${body.tasks[0]!.id}`);
+    expect(task.body).toMatchObject({ workflowRunId: body.id, payload: { rows: 3 } });
+  });
+
+  test('works without a body, and is not affected by later changes', async () => {
+    const { id } = await createReport();
+    const { body: run } = await post<Run>(`/workflows/${id}/runs`);
+    expect(run.input).toEqual({});
+
+    await api.call({ method: 'DELETE', url: `/workflows/${id}` });
+    expect((await get(`/runs/${run.id}`)).body).toEqual({ ...run, workflowId: null });
+  });
+
+  test('rejects bad requests', async () => {
+    const { id } = await createReport();
+    const url = `/workflows/${id}/runs`;
+    expect((await post(url, { input: [1] })).status).toBe(400);
+    expect((await post(url, { input: { text: '\u0000' } })).status).toBe(400);
+    expect((await post(`/workflows/${randomUUID()}/runs`)).status).toBe(404);
+    expect((await get(`/runs/${randomUUID()}`)).status).toBe(404);
+    expect((await pool.query('select 1 from workflow_runs')).rowCount).toBe(0);
   });
 });

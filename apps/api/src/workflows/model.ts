@@ -1,5 +1,6 @@
 import { findWorkflowProblems } from '@pulse/shared';
 import { z } from 'zod';
+import { HttpError } from '../errors.js';
 import { nameSchema } from '../names.js';
 import { taskSettingsSchema } from '../tasks/model.js';
 
@@ -48,4 +49,8 @@ export function toWorkflow(row: WorkflowRow) {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+}
+
+export function workflowNotFound(): HttpError {
+  return new HttpError(404, 'workflow_not_found', 'Workflow not found');
 }

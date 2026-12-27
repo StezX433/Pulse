@@ -3,9 +3,18 @@ import type { FastifyInstance } from 'fastify';
 import { HttpError } from '../errors.js';
 import { storeJson } from '../json.js';
 import { isUniqueViolation } from '../names.js';
-import { idSchema, toWorkflow, workflowSchema, type WorkflowRow } from './model.js';
+import {
+  idSchema,
+  toWorkflow,
+  workflowNotFound,
+  workflowSchema,
+  type WorkflowRow,
+} from './model.js';
+import { runRoutes } from './runs.js';
 
 export function workflowRoutes(app: FastifyInstance, pool: Pool) {
+  runRoutes(app, pool);
+
   app.post('/workflows', async (request, reply) => {
     const { name, steps } = workflowSchema.parse(request.body);
     const { rows } = await saveWorkflow(
@@ -60,8 +69,4 @@ async function saveWorkflow<T>(query: Promise<T>): Promise<T> {
     }
     throw error;
   }
-}
-
-export function workflowNotFound(): HttpError {
-  return new HttpError(404, 'workflow_not_found', 'Workflow not found');
 }
