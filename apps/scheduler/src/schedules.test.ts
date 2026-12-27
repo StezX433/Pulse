@@ -94,3 +94,22 @@ test('does not create a second task for the same run', async () => {
   expect((await pool.query('select 1 from tasks')).rowCount).toBe(1);
   expect((await getSchedule(id)).next_run_at.getTime()).toBeGreaterThan(Date.now());
 });
+
+test('skips missed runs if the schedule says so, but not runs that are only a little late', async () => {
+  const missed = await addSchedule('missed', '-2 minutes');
+  const late = await addSchedule('late', '-30 seconds');
+  await pool.query("update schedules set missed_runs = 'skip'");
+
+  expect(await runDueSchedules(pool)).toBe(1);
+  expect((await pool.query('select schedule_id from tasks')).rows).toEqual([{ schedule_id: late }]);
+
+  const { last_run_at, next_run_at } = await getSchedule(missed);
+  expect(last_run_at).toBeNull();
+  expect(next_run_at.getTime()).toBeGreaterThan(Date.now());
+});
+
+test('ignores paused schedules', async () => {
+  await addSchedule('paused', '-1 second');
+  await pool.query('update schedules set paused_at = now()');
+  expect(await runDueSchedules(pool)).toBe(0);
+});

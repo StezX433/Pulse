@@ -19,9 +19,9 @@ export function scheduleRoutes(app: FastifyInstance, pool: Pool) {
       pool.query<ScheduleRow>(
         `insert into schedules (
            name, cron, timezone, next_run_at,
-           task_type, payload, priority, max_attempts, timeout_seconds
+           task_type, payload, priority, max_attempts, timeout_seconds, missed_runs
          )
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
          returning *`,
         toValues(schedule, nextRun(schedule.cron, schedule.timezone, new Date())),
       ),
@@ -56,6 +56,7 @@ export function scheduleRoutes(app: FastifyInstance, pool: Pool) {
 
       const { cron = row.cron, timezone = row.timezone } = changes;
       const { name = row.name, task = toSchedule(row).task } = changes;
+      const { missedRuns = row.missed_runs } = changes;
       const timingChanged = cron !== row.cron || timezone !== row.timezone;
       const next = timingChanged ? nextRun(cron, timezone, new Date()) : row.next_run_at;
 
@@ -63,11 +64,42 @@ export function scheduleRoutes(app: FastifyInstance, pool: Pool) {
         client.query<ScheduleRow>(
           `update schedules set
              name = $1, cron = $2, timezone = $3, next_run_at = $4,
-             task_type = $5, payload = $6, priority = $7, max_attempts = $8, timeout_seconds = $9
-           where id = $10
+             task_type = $5, payload = $6, priority = $7, max_attempts = $8, timeout_seconds = $9,
+             missed_runs = $10
+           where id = $11
            returning *`,
-          [...toValues({ name, cron, timezone, task }, next), id],
+          [...toValues({ name, cron, timezone, missedRuns, task }, next), id],
         ),
+      );
+      return toSchedule(rows[0]!);
+    });
+  });
+
+  app.post('/schedules/:id/pause', async (request) => {
+    const { id } = scheduleIdSchema.parse(request.params);
+    const { rows } = await pool.query<ScheduleRow>(
+      'update schedules set paused_at = coalesce(paused_at, now()) where id = $1 returning *',
+      [id],
+    );
+    if (!rows[0]) throw scheduleNotFound();
+    return toSchedule(rows[0]);
+  });
+
+  /** Runs that were due during the pause are not made up for. */
+  app.post('/schedules/:id/resume', async (request) => {
+    const { id } = scheduleIdSchema.parse(request.params);
+    return transaction(pool, async (client) => {
+      const current = await client.query<ScheduleRow>(
+        'select * from schedules where id = $1 for update',
+        [id],
+      );
+      const row = current.rows[0];
+      if (!row) throw scheduleNotFound();
+      if (!row.paused_at) return toSchedule(row);
+
+      const { rows } = await client.query<ScheduleRow>(
+        'update schedules set paused_at = null, next_run_at = $2 where id = $1 returning *',
+        [id, nextRun(row.cron, row.timezone, new Date())],
       );
       return toSchedule(rows[0]!);
     });
@@ -82,7 +114,8 @@ export function scheduleRoutes(app: FastifyInstance, pool: Pool) {
   });
 }
 
-function toValues({ name, cron, timezone, task }: NewSchedule, next: Date | null): unknown[] {
+function toValues(schedule: NewSchedule, next: Date | null): unknown[] {
+  const { name, cron, timezone, missedRuns, task } = schedule;
   return [
     name,
     cron,
@@ -93,6 +126,7 @@ function toValues({ name, cron, timezone, task }: NewSchedule, next: Date | null
     task.priority,
     task.maxAttempts,
     task.timeoutSeconds,
+    missedRuns,
   ];
 }
 
