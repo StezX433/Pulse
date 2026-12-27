@@ -20,6 +20,8 @@ import (
 	"github.com/StezX433/Pulse/worker/internal/testenv"
 )
 
+const testLease = 300 * time.Millisecond
+
 type env struct {
 	*testing.T
 	db  *pgxpool.Pool
@@ -43,7 +45,7 @@ func (e env) start(name string, concurrency int, handlers handler.Registry) (sto
 		defer close(done)
 		err := New(q, store.New(e.db, name), handlers, slog.New(slog.DiscardHandler), Config{
 			Concurrency: concurrency,
-			Heartbeat:   20 * time.Millisecond,
+			Lease:       testLease,
 			Backoff:     func(int) time.Duration { return time.Minute },
 		}).Run(ctx)
 		if err != nil {
@@ -358,6 +360,30 @@ func TestReportsWorkerHealth(t *testing.T) {
 	stop()
 	if !check("stopped_at is not null and running_tasks = 0")() {
 		t.Error("shutdown was not recorded")
+	}
+}
+
+func TestKeepsLeaseWhileTaskRuns(t *testing.T) {
+	e := newEnv(t)
+	id := e.queueTask("sleep", `{"seconds": 1}`)
+	e.start("w", 1, handler.Builtin())
+	e.waitFor("the task starts", func() bool { return e.outcome(id).status == "RUNNING" })
+
+	// The task takes several times longer than the lease.
+	for e.outcome(id).status == "RUNNING" {
+		var expired bool
+		err := e.db.QueryRow(t.Context(),
+			"select status = 'RUNNING' and lease_expires_at < now() from tasks where id = $1", id).Scan(&expired)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if expired {
+			t.Fatal("the lease expired while the task was running")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := e.outcome(id); got.status != "COMPLETED" || got.attempt != 1 {
+		t.Errorf("got %+v, want completed on the first attempt", got)
 	}
 }
 

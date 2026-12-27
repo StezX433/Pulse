@@ -51,8 +51,8 @@ func New(db *pgxpool.Pool, worker string) *Store {
 }
 
 // Claim marks a queued task as running. If a message is delivered to several workers, only one of
-// them succeeds.
-func (s *Store) Claim(ctx context.Context, id string) (Task, error) {
+// them succeeds. The task belongs to this worker until the lease expires.
+func (s *Store) Claim(ctx context.Context, id string, lease time.Duration) (Task, error) {
 	var uuid pgtype.UUID
 	if err := uuid.Scan(id); err != nil {
 		return Task{}, ErrNotClaimable
@@ -62,10 +62,11 @@ func (s *Store) Claim(ctx context.Context, id string) (Task, error) {
 	var timeoutSeconds int
 	err := s.db.QueryRow(ctx, `
 		update tasks
-		set status = 'RUNNING', attempt = attempt + 1, worker_id = $2, started_at = now(), error = null
+		set status = 'RUNNING', attempt = attempt + 1, worker_id = $2, started_at = now(),
+			lease_expires_at = now() + $3, error = null
 		where id = $1 and status = 'QUEUED'
 		returning id::text, type, payload, attempt, attempt - uncounted_attempts,
-			timeout_seconds`, uuid, s.worker,
+			timeout_seconds`, uuid, s.worker, lease,
 	).Scan(&t.ID, &t.Type, &t.Payload, &t.Attempt, &t.Tries, &timeoutSeconds)
 
 	if errors.Is(err, pgx.ErrNoRows) {

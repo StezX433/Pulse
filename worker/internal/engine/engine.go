@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/StezX433/Pulse/worker/internal/handler"
@@ -33,15 +32,17 @@ type Engine struct {
 	cfg      Config
 	// slots limits concurrency. It holds one item for each running task, and for each task that may
 	// start once the queue has been read.
-	slots   chan struct{}
-	running atomic.Int32
+	slots chan struct{}
+
+	mu      sync.Mutex
+	running map[store.Attempt]struct{}
 }
 
 type Config struct {
 	// Concurrency is how many tasks run at the same time.
 	Concurrency int
-	// Heartbeat is how often the worker reports that it is alive.
-	Heartbeat time.Duration
+	// Lease is how long a task stays with a worker that has stopped responding.
+	Lease time.Duration
 	// Backoff returns how long to wait before a retry, given how many times the task has failed.
 	Backoff func(failures int) time.Duration
 }
@@ -49,7 +50,8 @@ type Config struct {
 func New(q *queue.Queue, s *store.Store, h handler.Registry, log *slog.Logger, cfg Config) *Engine {
 	return &Engine{
 		queue: q, store: s, handlers: h, log: log, cfg: cfg,
-		slots: make(chan struct{}, cfg.Concurrency),
+		slots:   make(chan struct{}, cfg.Concurrency),
+		running: make(map[store.Attempt]struct{}),
 	}
 }
 
@@ -88,8 +90,6 @@ func (e *Engine) runTasks(ctx context.Context) {
 		for _, message := range messages {
 			running.Go(func() {
 				defer e.releaseSlots(1)
-				e.running.Add(1)
-				defer e.running.Add(-1)
 				// Tasks that have started are allowed to finish.
 				e.process(context.WithoutCancel(ctx), message)
 			})
@@ -150,7 +150,7 @@ func (e *Engine) process(ctx context.Context, m queue.Message) {
 
 	claimCtx, cancel := context.WithTimeout(ctx, ioTimeout)
 	defer cancel()
-	task, err := e.store.Claim(claimCtx, m.TaskID)
+	task, err := e.store.Claim(claimCtx, m.TaskID, e.cfg.Lease)
 	switch {
 	case errors.Is(err, store.ErrNotClaimable):
 		log.Info("skipped a task that is not queued")
@@ -174,6 +174,8 @@ func (e *Engine) process(ctx context.Context, m queue.Message) {
 
 // execute runs a claimed task and saves its outcome.
 func (e *Engine) execute(ctx context.Context, task store.Task, log *slog.Logger) error {
+	defer e.track(store.Attempt{TaskID: task.ID, Number: task.Attempt})()
+
 	log = log.With("type", task.Type, "attempt", task.Attempt)
 	start := time.Now()
 
