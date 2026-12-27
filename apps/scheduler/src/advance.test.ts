@@ -165,7 +165,39 @@ test('fails a step that needs a value which does not exist', async () => {
   await finish(run, 'a');
   await advanceWorkflows(pool);
 
-  expect(await state(run)).toContain('b:DEAD_LETTER');
+  expect(await state(run)).toBe('FAILED a:COMPLETED b:DEAD_LETTER');
   const { rows } = await pool.query("select error from tasks where workflow_step = 'b'");
   expect(rows).toEqual([{ error: 'Could not fill in the payload: "a.missing" does not exist' }]);
+});
+
+test.each<TaskStatus>(['DEAD_LETTER', 'CANCELLED'])(
+  'skips everything after a %s step, but finishes the rest',
+  async (failure) => {
+    const run = await addRun({ a: '', b: 'a', c: 'b', d: 'c x', x: '', y: 'x' });
+    await finish(run, 'a', failure);
+    await advanceWorkflows(pool);
+    expect(await state(run)).toBe(
+      `RUNNING a:${failure} b:SKIPPED c:SKIPPED d:SKIPPED x:PENDING y:BLOCKED`,
+    );
+
+    await finish(run, 'x');
+    await advanceWorkflows(pool);
+    await finish(run, 'y');
+    await advanceWorkflows(pool);
+    expect(await state(run)).toBe(
+      `FAILED a:${failure} b:SKIPPED c:SKIPPED d:SKIPPED x:COMPLETED y:COMPLETED`,
+    );
+  },
+);
+
+test('a run that was asked to stop ends as CANCELLED, unless everything completed', async () => {
+  const stopped = await addRun({ a: '', b: '' });
+  const completed = await addRun({ a: '' });
+  await pool.query('update workflow_runs set cancel_requested_at = now()');
+  await finish(stopped, 'a');
+  await finish(stopped, 'b', 'CANCELLED');
+  await finish(completed, 'a');
+  await advanceWorkflows(pool);
+  expect(await state(stopped)).toMatch(/^CANCELLED/);
+  expect(await state(completed)).toMatch(/^COMPLETED/);
 });
