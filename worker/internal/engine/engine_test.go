@@ -1,0 +1,283 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
+
+	"github.com/StezX433/Pulse/worker/internal/handler"
+	"github.com/StezX433/Pulse/worker/internal/queue"
+	"github.com/StezX433/Pulse/worker/internal/store"
+	"github.com/StezX433/Pulse/worker/internal/testenv"
+)
+
+type env struct {
+	*testing.T
+	db  *pgxpool.Pool
+	rdb *redis.Client
+}
+
+func newEnv(t *testing.T) env {
+	return env{T: t, db: testenv.Postgres(t), rdb: testenv.Redis(t)}
+}
+
+// start runs a worker. The returned function shuts it down and waits for it to finish.
+func (e env) start(name string, concurrency int, handlers handler.Registry) (stop func()) {
+	e.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	q, err := queue.New(ctx, e.rdb, name)
+	if err != nil {
+		e.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		New(q, store.New(e.db), handlers, slog.New(slog.DiscardHandler), concurrency).Run(ctx)
+	}()
+	stop = sync.OnceFunc(func() {
+		cancel()
+		<-done
+	})
+	e.Cleanup(stop)
+	return stop
+}
+
+func (e env) addTask(taskType, payload string) (id string) {
+	e.Helper()
+	err := e.db.QueryRow(e.Context(), `
+		insert into tasks (type, payload, status, queued_at) values ($1, $2, 'QUEUED', now())
+		returning id::text`, taskType, payload).Scan(&id)
+	if err != nil {
+		e.Fatal(err)
+	}
+	return id
+}
+
+func (e env) send(stream, id string) {
+	e.Helper()
+	err := e.rdb.XAdd(e.Context(), &redis.XAddArgs{
+		Stream: stream, Values: map[string]any{"task_id": id},
+	}).Err()
+	if err != nil {
+		e.Fatal(err)
+	}
+}
+
+const defaultStream = "pulse:tasks:default"
+
+func (e env) queueTask(taskType, payload string) (id string) {
+	e.Helper()
+	id = e.addTask(taskType, payload)
+	e.send(defaultStream, id)
+	return id
+}
+
+type outcome struct {
+	status, result, err string
+	attempt             int
+}
+
+func (e env) outcome(id string) (o outcome) {
+	e.Helper()
+	err := e.db.QueryRow(e.Context(), `
+		select status, coalesce(result::text, ''), coalesce(error, ''), attempt
+		from tasks where id = $1`, id).Scan(&o.status, &o.result, &o.err, &o.attempt)
+	if err != nil {
+		e.Fatal(err)
+	}
+	return o
+}
+
+func (e env) waitFor(what string, condition func() bool) {
+	e.Helper()
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
+		if condition() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	e.Fatalf("timed out waiting until %s", what)
+}
+
+// queueIsEmpty reports whether every message was acknowledged and removed.
+func (e env) queueIsEmpty() bool {
+	e.Helper()
+	left, err := e.rdb.XLen(e.Context(), defaultStream).Result()
+	if err != nil {
+		e.Fatal(err)
+	}
+	pending, err := e.rdb.XPending(e.Context(), defaultStream, "workers").Result()
+	if err != nil {
+		e.Fatal(err)
+	}
+	return left == 0 && pending.Count == 0
+}
+
+func TestSavesOutcomes(t *testing.T) {
+	e := newEnv(t)
+	handlers := handler.Builtin()
+	handlers["fail"] = func(context.Context, json.RawMessage) (any, error) {
+		return nil, errors.New("bad\x00 text \xff")
+	}
+	handlers["unstorable"] = func(context.Context, json.RawMessage) (any, error) {
+		return "null character: \x00", nil
+	}
+
+	echo := e.queueTask("echo", `{"n": 1}`)
+	fail := e.queueTask("fail", `{}`)
+	unstorable := e.queueTask("unstorable", `{}`)
+	unknown := e.queueTask("unknown", `{}`)
+	e.start("w", 4, handlers)
+	e.waitFor("the queue is empty", e.queueIsEmpty)
+
+	want := outcome{status: "COMPLETED", result: `{"n": 1}`, attempt: 1}
+	if got := e.outcome(echo); got != want {
+		t.Errorf("echo: got %+v, want %+v", got, want)
+	}
+	for id, reason := range map[string]string{
+		fail:       "bad\uFFFD text \uFFFD",
+		unstorable: "result cannot be stored: unsupported Unicode escape sequence",
+		unknown:    `no handler for task type "unknown"`,
+	} {
+		want := outcome{status: "DEAD_LETTER", err: reason, attempt: 1}
+		if got := e.outcome(id); got != want {
+			t.Errorf("got %+v, want %+v", got, want)
+		}
+	}
+}
+
+func TestRunsDuplicateMessagesOnce(t *testing.T) {
+	e := newEnv(t)
+	var runs atomic.Int32
+	handlers := handler.Registry{"count": func(context.Context, json.RawMessage) (any, error) {
+		runs.Add(1)
+		return nil, nil
+	}}
+
+	for range 50 {
+		id := e.addTask("count", `{}`)
+		for range 3 {
+			e.send(defaultStream, id)
+		}
+	}
+	e.start("w1", 5, handlers)
+	e.start("w2", 5, handlers)
+	e.waitFor("the queue is empty", e.queueIsEmpty)
+
+	if got := runs.Load(); got != 50 {
+		t.Errorf("handlers ran %d times, want 50", got)
+	}
+}
+
+func TestSkipsTasksThatAreNotQueued(t *testing.T) {
+	e := newEnv(t)
+	cancelled := e.queueTask("echo", `{}`)
+	if _, err := e.db.Exec(t.Context(), "update tasks set status = 'CANCELLED'"); err != nil {
+		t.Fatal(err)
+	}
+	e.send(defaultStream, "00000000-0000-0000-0000-000000000000")
+	e.send(defaultStream, "not-a-uuid")
+
+	e.start("w", 1, handler.Builtin())
+	e.waitFor("the queue is empty", e.queueIsEmpty)
+
+	if got := e.outcome(cancelled); got != (outcome{status: "CANCELLED"}) {
+		t.Errorf("got %+v, want an untouched cancelled task", got)
+	}
+}
+
+func TestLimitsConcurrency(t *testing.T) {
+	e := newEnv(t)
+	var running, peak atomic.Int32
+	handlers := handler.Registry{"busy": func(context.Context, json.RawMessage) (any, error) {
+		now := running.Add(1)
+		defer running.Add(-1)
+		for old := peak.Load(); now > old && !peak.CompareAndSwap(old, now); old = peak.Load() {
+		}
+		time.Sleep(20 * time.Millisecond)
+		return nil, nil
+	}}
+
+	for range 30 {
+		e.queueTask("busy", `{}`)
+	}
+	e.start("w", 4, handlers)
+	e.waitFor("the queue is empty", e.queueIsEmpty)
+
+	if got := peak.Load(); got != 4 {
+		t.Errorf("at most %d tasks ran together, want 4", got)
+	}
+}
+
+func TestFinishesRunningTaskOnShutdown(t *testing.T) {
+	e := newEnv(t)
+	started, release := make(chan struct{}), make(chan struct{})
+	handlers := handler.Registry{"slow": func(ctx context.Context, _ json.RawMessage) (any, error) {
+		close(started)
+		<-release
+		return "done", ctx.Err()
+	}}
+
+	running := e.queueTask("slow", `{}`)
+	waiting := e.queueTask("slow", `{}`)
+	stop := e.start("w", 1, handlers)
+	<-started
+	time.AfterFunc(50*time.Millisecond, func() { close(release) })
+	stop()
+
+	if got := e.outcome(running); got.status != "COMPLETED" {
+		t.Errorf("running task: got %+v, want it completed", got)
+	}
+	if got := e.outcome(waiting); got.status != "QUEUED" {
+		t.Errorf("waiting task: got %+v, want it left in the queue", got)
+	}
+}
+
+func TestLowPriorityIsNotStarved(t *testing.T) {
+	e := newEnv(t)
+	var mu sync.Mutex
+	var order []string
+	handlers := handler.Registry{"record": func(_ context.Context, payload json.RawMessage) (any, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		order = append(order, string(payload))
+		return nil, nil
+	}}
+
+	for range 20 {
+		e.send("pulse:tasks:high", e.addTask("record", `"high"`))
+	}
+	e.send("pulse:tasks:low", e.addTask("record", `"low"`))
+	e.start("w", 1, handlers)
+	e.waitFor("all tasks have run", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(order) == 21
+	})
+
+	if position := slices.Index(order, `"low"`); position < 1 || position > 9 {
+		t.Errorf("the low-priority task ran at position %d, want it early but not first", position)
+	}
+}
+
+func TestRecoversWhenRedisLosesItsData(t *testing.T) {
+	e := newEnv(t)
+	e.start("w", 1, handler.Builtin())
+	first := e.queueTask("echo", `{}`)
+	e.waitFor("the first task completes", func() bool { return e.outcome(first).status == "COMPLETED" })
+
+	if err := e.rdb.FlushDB(t.Context()).Err(); err != nil {
+		t.Fatal(err)
+	}
+	second := e.queueTask("echo", `{}`)
+	e.waitFor("the second task completes", func() bool { return e.outcome(second).status == "COMPLETED" })
+}
