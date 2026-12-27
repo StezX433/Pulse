@@ -1,31 +1,20 @@
-import { createPool, type Pool } from '@pulse/db';
-import { createTestDatabase, type TestDatabase } from '@pulse/db/testing';
+import type { Pool } from '@pulse/db';
 import type { TaskStatus } from '@pulse/shared';
-import type { FastifyInstance, InjectOptions } from 'fastify';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest';
-import { buildApp } from './app.js';
 import { createApiKey, revokeApiKey } from './auth/keys.js';
+import { startTestApi, type ErrorBody, type TestApi } from './testing.js';
 
-let db: TestDatabase;
+let api: TestApi;
 let pool: Pool;
-let app: FastifyInstance;
-let apiKey: string;
+let call: TestApi['call'];
 
 beforeAll(async () => {
-  db = await createTestDatabase();
-  pool = createPool(db.url, (error) => {
-    throw error;
-  });
-  app = buildApp({ pool });
-  apiKey = (await createApiKey(pool, 'test')).key;
+  api = await startTestApi();
+  ({ pool, call } = api);
 });
 
-afterAll(async () => {
-  await app.close();
-  await pool.end();
-  await db.drop();
-});
+afterAll(() => api.stop());
 
 beforeEach(async () => {
   await pool.query('truncate tasks cascade');
@@ -35,18 +24,6 @@ interface TaskBody {
   id: string;
   status: TaskStatus;
   [field: string]: unknown;
-}
-
-interface ErrorBody {
-  error: { code: string; issues?: { path: string }[] };
-}
-
-async function call<T>(options: InjectOptions) {
-  const response = await app.inject({
-    ...options,
-    headers: { authorization: `Bearer ${apiKey}`, ...options.headers },
-  });
-  return { status: response.statusCode, body: response.json<T>() };
 }
 
 const create = <T = TaskBody>(payload: object, headers = {}) =>
@@ -85,11 +62,11 @@ describe('authentication', () => {
       'select api_keys::text as row from api_keys',
     );
     expect(rows.length).toBeGreaterThan(0);
-    for (const { row } of rows) expect(row).not.toContain(apiKey);
+    for (const { row } of rows) expect(row).not.toContain(api.apiKey);
   });
 
   test('is not needed for the health check', async () => {
-    const response = await app.inject('/health');
+    const response = await api.app.inject('/health');
     expect(response.json()).toEqual({ status: 'ok' });
   });
 });

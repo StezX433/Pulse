@@ -108,10 +108,15 @@ curl http://localhost:3000/tasks \
 | Endpoint                 | Purpose                                                              |
 | ------------------------ | -------------------------------------------------------------------- |
 | `POST /tasks`            | Create a task. Send an `Idempotency-Key` header to make retries safe |
-| `GET /tasks`             | List tasks, filtered by `status`, `type` or `priority`               |
+| `GET /tasks`             | List tasks, filtered by `status`, `type`, `priority` or `scheduleId` |
 | `GET /tasks/:id`         | Get a task and its history                                           |
 | `POST /tasks/:id/cancel` | Cancel a task. One that is running stops within a few seconds        |
 | `POST /tasks/:id/replay` | Run a `DEAD_LETTER` task again, with a full set of attempts          |
+| `POST /schedules`        | Create a schedule, which creates a task on each run                  |
+| `GET /schedules`         | List schedules                                                       |
+| `GET /schedules/:id`     | Get a schedule                                                       |
+| `PATCH /schedules/:id`   | Change a schedule. `task` is replaced as a whole                     |
+| `DELETE /schedules/:id`  | Delete a schedule, but keep the tasks it created                     |
 | `GET /health`            | Check that the API can reach the database. Needs no API key          |
 
 ### Task types
