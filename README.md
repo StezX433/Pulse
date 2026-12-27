@@ -49,6 +49,7 @@ stateDiagram-v2
     [*] --> BLOCKED: has dependencies
     BLOCKED --> PENDING: dependencies completed
     BLOCKED --> SKIPPED: dependency failed
+    BLOCKED --> DEAD_LETTER: needs a value that does not exist
     BLOCKED --> CANCELLED
     PENDING --> QUEUED
     PENDING --> CANCELLED

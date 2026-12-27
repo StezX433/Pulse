@@ -76,6 +76,7 @@ describe('workflow definitions', () => {
       ],
     ],
     ['steps.0.dependsOn', [{ key: 'a', type: 'echo', dependsOn: ['a'] }]],
+    ['steps.0.payload.x', [{ key: 'a', type: 'echo', payload: { x: { $from: 'b.y' } } }]],
   ])('are rejected with the place of the problem: %s', async (path, steps) => {
     const { status, body } = await post<ErrorBody>('/workflows', { name: 'Bad', steps });
     expect(status).toBe(400);
@@ -147,4 +148,26 @@ describe('POST /workflows/:id/runs', () => {
     expect((await get(`/runs/${randomUUID()}`)).status).toBe(404);
     expect((await pool.query('select 1 from workflow_runs')).rowCount).toBe(0);
   });
+});
+
+test('a run fills in its input, and is refused if a value is missing', async () => {
+  const from = (reference: string) => ({ url: { $from: reference } });
+  const { body: workflow } = await post<Workflow>('/workflows', {
+    name: 'With input',
+    steps: [
+      { key: 'first', type: 'echo', payload: from('input.url') },
+      { key: 'second', type: 'echo', payload: from('input.other'), dependsOn: ['first'] },
+      { key: 'third', type: 'echo', payload: from('first.url'), dependsOn: ['second'] },
+    ],
+  });
+  const url = `/workflows/${workflow.id}/runs`;
+
+  const refused = await post<ErrorBody>(url, { input: { url: 'x' } });
+  expect([refused.status, refused.body.error.code]).toEqual([400, 'invalid_input']);
+
+  const { body: run } = await post<Run>(url, { input: { url: 'x', other: 'y' } });
+  const payloads = await Promise.all(
+    run.tasks.map(async ({ id }) => (await get<{ payload: unknown }>(`/tasks/${id}`)).body.payload),
+  );
+  expect(payloads).toEqual([{ url: 'x' }, from('input.other'), from('first.url')]);
 });

@@ -121,3 +121,51 @@ test('several schedulers finish many runs correctly', async () => {
   await advanceWorkflows(pool);
   for (const run of runs) expect(await state(run)).toMatch(/^COMPLETED /);
 });
+
+async function setPayload(runId: string, step: string, payload: unknown): Promise<void> {
+  await pool.query(
+    'update tasks set payload = $3 where workflow_run_id = $1 and workflow_step = $2',
+    [runId, step, JSON.stringify(payload)],
+  );
+}
+
+test('passes the input and earlier results to a step', async () => {
+  // The same step keys in two runs must not get mixed up.
+  const runs = [await addRun({ a: '', b: 'a', c: 'b' }), await addRun({ a: '', b: 'a', c: 'b' })];
+  for (const [index, run] of runs.entries()) {
+    await pool.query('update workflow_runs set input = $2 where id = $1', [run, { n: index }]);
+    await setPayload(run, 'c', {
+      input: { $from: 'input.n' },
+      first: { $from: 'a.value' },
+      all: { $from: 'b' },
+      fixed: 1,
+    });
+    await finish(run, 'a');
+    await finish(run, 'b');
+    await pool.query(
+      `update tasks set result = jsonb_build_object('value', workflow_step || $2::text)
+       where workflow_run_id = $1 and workflow_step in ('a', 'b')`,
+      [run, index],
+    );
+  }
+  await advanceWorkflows(pool);
+
+  const { rows } = await pool.query(
+    "select payload from tasks where workflow_step = 'c' order by payload -> 'input'",
+  );
+  expect(rows).toEqual([
+    { payload: { input: 0, first: 'a0', all: { value: 'b0' }, fixed: 1 } },
+    { payload: { input: 1, first: 'a1', all: { value: 'b1' }, fixed: 1 } },
+  ]);
+});
+
+test('fails a step that needs a value which does not exist', async () => {
+  const run = await addRun({ a: '', b: 'a' });
+  await setPayload(run, 'b', { x: { $from: 'a.missing' } });
+  await finish(run, 'a');
+  await advanceWorkflows(pool);
+
+  expect(await state(run)).toContain('b:DEAD_LETTER');
+  const { rows } = await pool.query("select error from tasks where workflow_step = 'b'");
+  expect(rows).toEqual([{ error: 'Could not fill in the payload: "a.missing" does not exist' }]);
+});

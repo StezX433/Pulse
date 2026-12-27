@@ -1,4 +1,4 @@
-import { findWorkflowProblems } from '@pulse/shared';
+import { findReferenceProblems, findWorkflowProblems } from '@pulse/shared';
 import { z } from 'zod';
 import { HttpError } from '../errors.js';
 import { nameSchema } from '../names.js';
@@ -25,7 +25,10 @@ export const workflowSchema = z.strictObject({
     .min(1)
     .max(200)
     .superRefine((steps, context) => {
-      for (const { path, message } of findWorkflowProblems(steps)) {
+      for (const { path, message } of [
+        ...findWorkflowProblems(steps),
+        ...findReferenceProblems(steps),
+      ]) {
         context.addIssue({ code: 'custom', path, message });
       }
     }),
