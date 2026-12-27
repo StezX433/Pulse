@@ -19,7 +19,8 @@
     "format:check": "prettier --check .",
     "build": "tsc -b",
     "test": "node scripts/test.js",
-    "db:migrate": "tsc -b && node --env-file-if-exists=.env packages/db/dist/migrate-cli.js"
+    "db:migrate": "tsc -b && node --env-file-if-exists=.env packages/db/dist/migrate-cli.js",
+    "start:api": "tsc -b && node --env-file-if-exists=.env apps/api/dist/main.js"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
