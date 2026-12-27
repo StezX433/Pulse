@@ -423,6 +423,73 @@ func TestTakesOverMessagesFromCrashedWorkers(t *testing.T) {
 	}
 }
 
+// untilStopped is a handler that runs until its context is cancelled.
+func untilStopped(ctx context.Context, _ json.RawMessage) (any, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestStopsAttemptThatWasReplaced(t *testing.T) {
+	e := newEnv(t)
+	stopped := make(chan struct{})
+	id := e.queueTask("block", `{}`)
+	stop := e.start("w", 1, handler.Registry{"block": func(ctx context.Context, p json.RawMessage) (any, error) {
+		defer close(stopped)
+		return untilStopped(ctx, p)
+	}})
+	e.waitFor("the task starts", func() bool { return e.outcome(id).status == "RUNNING" })
+
+	// Another worker has taken over.
+	e.exec("update tasks set attempt = 2, worker_id = 'other'")
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the old attempt kept running")
+	}
+	stop()
+
+	if got, want := e.outcome(id), (outcome{status: "RUNNING", attempt: 2}); got != want {
+		t.Errorf("got %+v, want the new attempt untouched: %+v", got, want)
+	}
+}
+
+func TestDiscardsResultOfReplacedAttempt(t *testing.T) {
+	e := newEnv(t)
+	id := e.addTask("echo", `{}`)
+	s := store.New(e.db, "slow")
+	old, err := s.Claim(t.Context(), id, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.exec("update tasks set attempt = 2")
+
+	if err := s.Complete(t.Context(), old, json.RawMessage(`"old"`)); !errors.Is(err, store.ErrStale) {
+		t.Errorf("complete: got %v, want ErrStale", err)
+	}
+	if _, err := s.Fail(t.Context(), old, "old", false, 0); !errors.Is(err, store.ErrStale) {
+		t.Errorf("fail: got %v, want ErrStale", err)
+	}
+}
+
+func TestStopsTasksOnceLeaseEndsWithoutDatabase(t *testing.T) {
+	db := testenv.Postgres(t)
+	db.Close()
+	e := New(nil, store.New(db, "w"), nil, slog.New(slog.DiscardHandler), Config{Lease: 50 * time.Millisecond})
+
+	ctx, stop := context.WithCancelCause(t.Context())
+	defer e.track(store.Attempt{TaskID: "00000000-0000-0000-0000-000000000000", Number: 1}, stop)()
+
+	e.beat(t.Context())
+	if ctx.Err() != nil {
+		t.Fatal("the task was stopped while its lease was still valid")
+	}
+	time.Sleep(60 * time.Millisecond)
+	e.beat(t.Context())
+	if !errors.Is(context.Cause(ctx), errLeaseLost) {
+		t.Errorf("got %v, want the task stopped because its lease was lost", context.Cause(ctx))
+	}
+}
+
 func TestLowPriorityIsNotStarved(t *testing.T) {
 	e := newEnv(t)
 	var mu sync.Mutex

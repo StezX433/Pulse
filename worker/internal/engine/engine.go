@@ -37,7 +37,7 @@ type Engine struct {
 	reclaimedAt time.Time
 
 	mu      sync.Mutex
-	running map[store.Attempt]struct{}
+	running map[store.Attempt]*runningTask
 }
 
 type Config struct {
@@ -53,7 +53,7 @@ func New(q *queue.Queue, s *store.Store, h handler.Registry, log *slog.Logger, c
 	return &Engine{
 		queue: q, store: s, handlers: h, log: log, cfg: cfg,
 		slots:   make(chan struct{}, cfg.Concurrency),
-		running: make(map[store.Attempt]struct{}),
+		running: make(map[store.Attempt]*runningTask),
 	}
 }
 
@@ -189,8 +189,6 @@ func (e *Engine) process(ctx context.Context, m queue.Message) {
 
 // execute runs a claimed task and saves its outcome.
 func (e *Engine) execute(ctx context.Context, task store.Task, log *slog.Logger) error {
-	defer e.track(store.Attempt{TaskID: task.ID, Number: task.Attempt})()
-
 	log = log.With("type", task.Type, "attempt", task.Attempt)
 	start := time.Now()
 
@@ -229,8 +227,13 @@ func (e *Engine) execute(ctx context.Context, task store.Task, log *slog.Logger)
 	return nil
 }
 
-// run calls the handler, and stops it if it takes too long.
+// run calls the handler, and stops it if it takes too long or the task no longer belongs to this
+// worker.
 func (e *Engine) run(ctx context.Context, task store.Task) (json.RawMessage, error) {
+	ctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	defer e.track(store.Attempt{TaskID: task.ID, Number: task.Attempt}, stop)()
+
 	ctx, cancel := context.WithTimeoutCause(ctx, task.Timeout, fmt.Errorf("timed out after %s", task.Timeout))
 	defer cancel()
 
