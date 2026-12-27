@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -34,31 +35,39 @@ type Task struct {
 	Payload json.RawMessage
 	// Attempt is 1 for the first run.
 	Attempt int
+	// Tries is how many attempts have counted towards the limit, including this one.
+	Tries   int
+	Timeout time.Duration
 }
 
 type Store struct {
-	db *pgxpool.Pool
+	db     *pgxpool.Pool
+	worker string
 }
 
-func New(db *pgxpool.Pool) *Store {
-	return &Store{db: db}
+// New returns a store that acts on behalf of the given worker.
+func New(db *pgxpool.Pool, worker string) *Store {
+	return &Store{db: db, worker: worker}
 }
 
 // Claim marks a queued task as running. If a message is delivered to several workers, only one of
-// them succeeds.
-func (s *Store) Claim(ctx context.Context, id string) (Task, error) {
+// them succeeds. The task belongs to this worker until the lease expires.
+func (s *Store) Claim(ctx context.Context, id string, lease time.Duration) (Task, error) {
 	var uuid pgtype.UUID
 	if err := uuid.Scan(id); err != nil {
 		return Task{}, ErrNotClaimable
 	}
 
 	var t Task
+	var timeoutSeconds int
 	err := s.db.QueryRow(ctx, `
 		update tasks
-		set status = 'RUNNING', attempt = attempt + 1, started_at = now(), error = null
+		set status = 'RUNNING', attempt = attempt + 1, worker_id = $2, started_at = now(),
+			lease_expires_at = now() + $3, error = null
 		where id = $1 and status = 'QUEUED'
-		returning id::text, type, payload, attempt`, uuid,
-	).Scan(&t.ID, &t.Type, &t.Payload, &t.Attempt)
+		returning id::text, type, payload, attempt, attempt - uncounted_attempts,
+			timeout_seconds`, uuid, s.worker, lease,
+	).Scan(&t.ID, &t.Type, &t.Payload, &t.Attempt, &t.Tries, &timeoutSeconds)
 
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Task{}, ErrNotClaimable
@@ -66,37 +75,66 @@ func (s *Store) Claim(ctx context.Context, id string) (Task, error) {
 	if err != nil {
 		return Task{}, fmt.Errorf("claim task %s: %w", id, err)
 	}
+	t.Timeout = time.Duration(timeoutSeconds) * time.Second
 	return t, nil
 }
 
 // Complete saves the result of a successful attempt.
 func (s *Store) Complete(ctx context.Context, t Task, result json.RawMessage) error {
-	return s.finish(ctx, t, `
+	_, err := s.finish(ctx, t, `
 		update tasks set status = 'COMPLETED', result = $3, finished_at = now()
-		where id = $1 and attempt = $2 and status = 'RUNNING'`, result)
+		where id = $1 and attempt = $2 and status = 'RUNNING'
+		returning status`, result)
+	return err
 }
 
-// Fail records why a task failed.
-func (s *Store) Fail(ctx context.Context, t Task, reason string) error {
+// Fail records why an attempt failed, and returns the task's new status. If the task may be tried
+// again, that happens after retryDelay. Permanent failures are not tried again. If someone asked to
+// cancel the task, it is cancelled instead.
+func (s *Store) Fail(
+	ctx context.Context, t Task, reason string, permanent bool, retryDelay time.Duration,
+) (status string, err error) {
 	// PostgreSQL text cannot hold invalid UTF-8 or null characters.
 	reason = strings.ReplaceAll(strings.ToValidUTF8(reason, "\uFFFD"), "\x00", "\uFFFD")
 	return s.finish(ctx, t, `
-		update tasks set status = 'DEAD_LETTER', error = $3, finished_at = now()
-		where id = $1 and attempt = $2 and status = 'RUNNING'`, reason)
+		update tasks set
+			status = next.status,
+			error = case when next.status <> 'CANCELLED' then $3 end,
+			run_at = case when next.status = 'RETRYING' then now() + $4 else run_at end,
+			finished_at = case when next.status = 'RETRYING' then null else now() end
+		from (
+			select id, status_after_failure(tasks, $5) as status from tasks where id = $1 for update
+		) as next
+		where tasks.id = next.id and tasks.attempt = $2 and tasks.status = 'RUNNING'
+		returning tasks.status`, reason, retryDelay, permanent)
 }
 
-func (s *Store) finish(ctx context.Context, t Task, query string, outcome any) error {
-	tag, err := s.db.Exec(ctx, query, t.ID, t.Attempt, outcome)
+func (s *Store) finish(ctx context.Context, t Task, query string, args ...any) (status string, err error) {
+	err = s.db.QueryRow(ctx, query, append([]any{t.ID, t.Attempt}, args...)...).Scan(&status)
 
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && strings.HasPrefix(pgErr.Code, dataException) {
-		return fmt.Errorf("%w: %s", ErrUnstorable, pgErr.Message)
+		return "", fmt.Errorf("%w: %s", ErrUnstorable, pgErr.Message)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrStale
 	}
 	if err != nil {
-		return fmt.Errorf("save outcome of task %s: %w", t.ID, err)
+		return "", fmt.Errorf("save outcome of task %s: %w", t.ID, err)
 	}
-	if tag.RowsAffected() == 0 {
-		return ErrStale
-	}
-	return nil
+	return status, nil
+}
+
+// Release gives back a task that the worker had to stop. It runs again soon, and the interrupted
+// attempt does not count towards the limit.
+func (s *Store) Release(ctx context.Context, t Task, reason string) (status string, err error) {
+	return s.finish(ctx, t, `
+		update tasks set
+			status = case when cancel_requested_at is null then 'RETRYING' else 'CANCELLED' end,
+			error = case when cancel_requested_at is null then $3 end,
+			run_at = now(),
+			finished_at = case when cancel_requested_at is not null then now() end,
+			uncounted_attempts = uncounted_attempts + 1
+		where id = $1 and attempt = $2 and status = 'RUNNING'
+		returning status`, reason)
 }

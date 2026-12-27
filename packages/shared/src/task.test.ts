@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import {
   canTransition,
-  isTerminal,
+  isFinished,
   statusesBefore,
   TASK_STATUSES,
   type TaskStatus,
@@ -28,17 +28,15 @@ test.each<[TaskStatus, TaskStatus]>([
   expect(canTransition(from, to)).toBe(false);
 });
 
-test('finished statuses are terminal', () => {
-  expect(TASK_STATUSES.filter(isTerminal)).toEqual([
-    'COMPLETED',
-    'DEAD_LETTER',
-    'CANCELLED',
-    'SKIPPED',
-  ]);
+test('only a replay changes a finished status', () => {
+  for (const from of TASK_STATUSES.filter(isFinished)) {
+    const next = TASK_STATUSES.filter((to) => canTransition(from, to));
+    expect(next, from).toEqual(from === 'DEAD_LETTER' ? ['PENDING'] : []);
+  }
 });
 
 test('every unfinished status can be cancelled', () => {
   expect(statusesBefore('CANCELLED')).toEqual(
-    TASK_STATUSES.filter((status) => !isTerminal(status)),
+    TASK_STATUSES.filter((status) => !isFinished(status)),
   );
 });

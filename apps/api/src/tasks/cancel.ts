@@ -4,21 +4,29 @@ import type { FastifyInstance } from 'fastify';
 import { HttpError } from '../errors.js';
 import { TASK_COLUMNS, taskIdSchema, taskNotFound, toTask, type TaskRow } from './model.js';
 
-// Stopping a running task needs its worker to cooperate, which is not supported yet.
-const CANCELLABLE = statusesBefore('CANCELLED').filter((status) => status !== 'RUNNING');
-
+/**
+ * Cancels a task. If it is already running, its worker is asked to stop it. That takes a few seconds,
+ * so the response is 202 and still shows the task as running. A task that finishes first is saved as
+ * completed.
+ */
 export function cancelTaskRoute(app: FastifyInstance, pool: Pool) {
-  app.post('/tasks/:id/cancel', async (request) => {
+  app.post('/tasks/:id/cancel', async (request, reply) => {
     const { id } = taskIdSchema.parse(request.params);
 
     // Checking the status in the update means a worker cannot start the task in between.
-    const cancelled = await pool.query<TaskRow>(
-      `update tasks set status = 'CANCELLED', finished_at = now()
+    const updated = await pool.query<TaskRow>(
+      `update tasks set
+         status = case when status = 'RUNNING' then status else 'CANCELLED' end,
+         finished_at = case when status = 'RUNNING' then null else now() end,
+         cancel_requested_at = coalesce(cancel_requested_at, now())
        where id = $1 and status = any($2)
        returning ${TASK_COLUMNS}`,
-      [id, CANCELLABLE],
+      [id, statusesBefore('CANCELLED')],
     );
-    if (cancelled.rows[0]) return toTask(cancelled.rows[0]);
+    if (updated.rows[0]) {
+      const task = toTask(updated.rows[0]);
+      return reply.code(task.status === 'RUNNING' ? 202 : 200).send(task);
+    }
 
     const current = await pool.query<TaskRow>(`select ${TASK_COLUMNS} from tasks where id = $1`, [
       id,
