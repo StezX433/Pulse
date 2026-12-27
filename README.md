@@ -60,6 +60,7 @@ stateDiagram-v2
     RUNNING --> CANCELLED
     RETRYING --> QUEUED
     RETRYING --> CANCELLED
+    DEAD_LETTER --> PENDING: replayed
 ```
 
 ## Technology
@@ -109,7 +110,8 @@ curl http://localhost:3000/tasks \
 | `POST /tasks`            | Create a task. Send an `Idempotency-Key` header to make retries safe |
 | `GET /tasks`             | List tasks, filtered by `status`, `type` or `priority`               |
 | `GET /tasks/:id`         | Get a task and its history                                           |
-| `POST /tasks/:id/cancel` | Cancel a task that has not started                                   |
+| `POST /tasks/:id/cancel` | Cancel a task. One that is running stops within a few seconds        |
+| `POST /tasks/:id/replay` | Run a `DEAD_LETTER` task again, with a full set of attempts          |
 | `GET /health`            | Check that the API can reach the database. Needs no API key          |
 
 ### Task types
@@ -121,15 +123,14 @@ curl http://localhost:3000/tasks \
 
 Add your own in [`worker/internal/handler`](worker/internal/handler/builtin.go).
 
-### Current limits
-
-Failed tasks move straight to `DEAD_LETTER`, because retries are not implemented yet. `maxAttempts` and
-`timeoutSeconds` are stored but have no effect. If a worker crashes, its running tasks stay `RUNNING`.
+Handlers can run more than once for the same task, so they must be safe to repeat. See
+[Reliability](docs/reliability.md) for what Pulse guarantees and how it recovers from failures.
 
 ### Tests
 
-Run `npm test` for the TypeScript services and `npm run test:worker` for the worker. Both need
-PostgreSQL and Redis running. They use temporary databases, and Redis databases 14 and 15.
+Run `npm test` for the TypeScript services, `npm run test:worker` for the worker, and
+`npm run test:e2e` for everything together. All of them need PostgreSQL and Redis running. They use
+temporary databases, and Redis databases 13 to 15.
 
 ## License
 

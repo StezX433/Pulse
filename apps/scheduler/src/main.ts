@@ -2,10 +2,12 @@ import { createPool } from '@pulse/db';
 import { pino } from 'pino';
 import { loadConfig } from './config.js';
 import { dispatchDueTasks } from './dispatch.js';
+import { recoverAbandonedTasks } from './recover.js';
 import { createRedis } from './redis.js';
 import { repeat } from './repeat.js';
 import { resendLostTasks } from './resend.js';
 
+const RECOVER_INTERVAL_MS = 2_000;
 const RESEND_INTERVAL_MS = 10_000;
 const RESEND_AFTER_MS = 60_000;
 
@@ -40,6 +42,17 @@ await Promise.all([
       intervalMs: config.DISPATCH_INTERVAL_MS,
       signal: stopping.signal,
       onError: (error) => log.error({ err: error }, 'could not queue due tasks'),
+    },
+  ),
+  repeat(
+    async () => {
+      const count = await recoverAbandonedTasks(pool);
+      if (count > 0) log.warn({ count }, 'recovered tasks from workers that stopped responding');
+    },
+    {
+      intervalMs: RECOVER_INTERVAL_MS,
+      signal: stopping.signal,
+      onError: (error) => log.error({ err: error }, 'could not check for abandoned tasks'),
     },
   ),
   repeat(

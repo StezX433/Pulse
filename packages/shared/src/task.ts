@@ -25,7 +25,7 @@ const TRANSITIONS: Record<TaskStatus, readonly TaskStatus[]> = {
   RUNNING: ['COMPLETED', 'RETRYING', 'DEAD_LETTER', 'CANCELLED'],
   RETRYING: ['QUEUED', 'CANCELLED'],
   COMPLETED: [],
-  DEAD_LETTER: [],
+  DEAD_LETTER: ['PENDING'],
   CANCELLED: [],
   SKIPPED: [],
 };
@@ -39,7 +39,9 @@ export function statusesBefore(to: TaskStatus): TaskStatus[] {
   return TASK_STATUSES.filter((from) => canTransition(from, to));
 }
 
-/** True if the task has finished and its status will not change again. */
-export function isTerminal(status: TaskStatus): boolean {
-  return TRANSITIONS[status].length === 0;
+const FINISHED: readonly TaskStatus[] = ['COMPLETED', 'DEAD_LETTER', 'CANCELLED', 'SKIPPED'];
+
+/** True if the task will not run again, unless someone replays it. */
+export function isFinished(status: TaskStatus): boolean {
+  return FINISHED.includes(status);
 }

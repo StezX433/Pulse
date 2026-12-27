@@ -20,6 +20,8 @@ import (
 	"github.com/StezX433/Pulse/worker/internal/testenv"
 )
 
+const testLease = 300 * time.Millisecond
+
 type env struct {
 	*testing.T
 	db  *pgxpool.Pool
@@ -41,7 +43,15 @@ func (e env) start(name string, concurrency int, handlers handler.Registry) (sto
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		New(q, store.New(e.db), handlers, slog.New(slog.DiscardHandler), concurrency).Run(ctx)
+		err := New(q, store.New(e.db, name), handlers, slog.New(slog.DiscardHandler), Config{
+			Concurrency:   concurrency,
+			Lease:         testLease,
+			ShutdownGrace: 500 * time.Millisecond,
+			Backoff:       func(int) time.Duration { return time.Minute },
+		}).Run(ctx)
+		if err != nil {
+			e.Error(err)
+		}
 	}()
 	stop = sync.OnceFunc(func() {
 		cancel()
@@ -60,6 +70,13 @@ func (e env) addTask(taskType, payload string) (id string) {
 		e.Fatal(err)
 	}
 	return id
+}
+
+func (e env) exec(sql string, args ...any) {
+	e.Helper()
+	if _, err := e.db.Exec(e.Context(), sql, args...); err != nil {
+		e.Fatal(err)
+	}
 }
 
 func (e env) send(stream, id string) {
@@ -122,6 +139,18 @@ func (e env) queueIsEmpty() bool {
 	return left == 0 && pending.Count == 0
 }
 
+// allDone reports whether no task is queued or running, and no message is left. A message can be
+// removed while its task is still running.
+func (e env) allDone() (done bool) {
+	e.Helper()
+	err := e.db.QueryRow(e.Context(),
+		"select not exists (select from tasks where status in ('QUEUED', 'RUNNING'))").Scan(&done)
+	if err != nil {
+		e.Fatal(err)
+	}
+	return done && e.queueIsEmpty()
+}
+
 func TestSavesOutcomes(t *testing.T) {
 	e := newEnv(t)
 	handlers := handler.Builtin()
@@ -131,13 +160,21 @@ func TestSavesOutcomes(t *testing.T) {
 	handlers["unstorable"] = func(context.Context, json.RawMessage) (any, error) {
 		return "null character: \x00", nil
 	}
+	handlers["panic"] = func(context.Context, json.RawMessage) (any, error) {
+		panic("oops")
+	}
 
 	echo := e.queueTask("echo", `{"n": 1}`)
 	fail := e.queueTask("fail", `{}`)
 	unstorable := e.queueTask("unstorable", `{}`)
 	unknown := e.queueTask("unknown", `{}`)
+	panics := e.queueTask("panic", `{}`)
+	timesOut := e.addTask("sleep", `{"seconds": 60}`)
+	e.exec("update tasks set timeout_seconds = 1 where id = $1", timesOut)
+	e.send(defaultStream, timesOut)
+	e.exec("update tasks set max_attempts = 1")
 	e.start("w", 4, handlers)
-	e.waitFor("the queue is empty", e.queueIsEmpty)
+	e.waitFor("all tasks are done", e.allDone)
 
 	want := outcome{status: "COMPLETED", result: `{"n": 1}`, attempt: 1}
 	if got := e.outcome(echo); got != want {
@@ -147,11 +184,74 @@ func TestSavesOutcomes(t *testing.T) {
 		fail:       "bad\uFFFD text \uFFFD",
 		unstorable: "result cannot be stored: unsupported Unicode escape sequence",
 		unknown:    `no handler for task type "unknown"`,
+		panics:     "handler panicked: oops",
+		timesOut:   "timed out after 1s",
 	} {
 		want := outcome{status: "DEAD_LETTER", err: reason, attempt: 1}
 		if got := e.outcome(id); got != want {
 			t.Errorf("got %+v, want %+v", got, want)
 		}
+	}
+}
+
+func TestRetriesUntilAttemptsRunOut(t *testing.T) {
+	e := newEnv(t)
+	e.start("w", 1, handler.Registry{"fail": func(context.Context, json.RawMessage) (any, error) {
+		return nil, errors.New("not today")
+	}})
+	id := e.addTask("fail", `{}`)
+	e.exec("update tasks set max_attempts = 3")
+
+	for attempt := 1; attempt <= 3; attempt++ {
+		e.send(defaultStream, id)
+		e.waitFor("the attempt has failed", func() bool {
+			o := e.outcome(id)
+			return o.attempt == attempt && o.status != "RUNNING"
+		})
+
+		want := outcome{status: "RETRYING", err: "not today", attempt: attempt}
+		if attempt == 3 {
+			want.status = "DEAD_LETTER"
+		}
+		if got := e.outcome(id); got != want {
+			t.Fatalf("got %+v, want %+v", got, want)
+		}
+
+		var waitsAMinute, finished bool
+		err := e.db.QueryRow(t.Context(), `
+			select run_at between now() + interval '50 seconds' and now() + interval '1 minute',
+				finished_at is not null
+			from tasks`).Scan(&waitsAMinute, &finished)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if retrying := attempt < 3; (retrying && !waitsAMinute) || finished == retrying {
+			t.Errorf("attempt %d: waits a minute: %t, finished: %t", attempt, waitsAMinute, finished)
+		}
+		if attempt < 3 {
+			// What the scheduler does when the retry is due.
+			e.exec("update tasks set status = 'QUEUED', queued_at = now()")
+		}
+	}
+
+	var errorCount int
+	if err := e.db.QueryRow(t.Context(), "select count(error) from task_events").Scan(&errorCount); err != nil {
+		t.Fatal(err)
+	}
+	if errorCount != 3 {
+		t.Errorf("history has %d errors, want one for each of the 3 failures", errorCount)
+	}
+}
+
+func TestDoesNotRetryPermanentErrors(t *testing.T) {
+	e := newEnv(t)
+	id := e.queueTask("sleep", `{"seconds": -1}`)
+	e.start("w", 1, handler.Builtin())
+	e.waitFor("all tasks are done", e.allDone)
+
+	want := outcome{status: "DEAD_LETTER", err: "seconds must be between 0 and 86400", attempt: 1}
+	if got := e.outcome(id); got != want {
+		t.Errorf("got %+v, want %+v", got, want)
 	}
 }
 
@@ -171,7 +271,7 @@ func TestRunsDuplicateMessagesOnce(t *testing.T) {
 	}
 	e.start("w1", 5, handlers)
 	e.start("w2", 5, handlers)
-	e.waitFor("the queue is empty", e.queueIsEmpty)
+	e.waitFor("all tasks are done", e.allDone)
 
 	if got := runs.Load(); got != 50 {
 		t.Errorf("handlers ran %d times, want 50", got)
@@ -181,14 +281,12 @@ func TestRunsDuplicateMessagesOnce(t *testing.T) {
 func TestSkipsTasksThatAreNotQueued(t *testing.T) {
 	e := newEnv(t)
 	cancelled := e.queueTask("echo", `{}`)
-	if _, err := e.db.Exec(t.Context(), "update tasks set status = 'CANCELLED'"); err != nil {
-		t.Fatal(err)
-	}
+	e.exec("update tasks set status = 'CANCELLED'")
 	e.send(defaultStream, "00000000-0000-0000-0000-000000000000")
 	e.send(defaultStream, "not-a-uuid")
 
 	e.start("w", 1, handler.Builtin())
-	e.waitFor("the queue is empty", e.queueIsEmpty)
+	e.waitFor("all tasks are done", e.allDone)
 
 	if got := e.outcome(cancelled); got != (outcome{status: "CANCELLED"}) {
 		t.Errorf("got %+v, want an untouched cancelled task", got)
@@ -211,7 +309,7 @@ func TestLimitsConcurrency(t *testing.T) {
 		e.queueTask("busy", `{}`)
 	}
 	e.start("w", 4, handlers)
-	e.waitFor("the queue is empty", e.queueIsEmpty)
+	e.waitFor("all tasks are done", e.allDone)
 
 	if got := peak.Load(); got != 4 {
 		t.Errorf("at most %d tasks ran together, want 4", got)
@@ -239,6 +337,199 @@ func TestFinishesRunningTaskOnShutdown(t *testing.T) {
 	}
 	if got := e.outcome(waiting); got.status != "QUEUED" {
 		t.Errorf("waiting task: got %+v, want it left in the queue", got)
+	}
+}
+
+func TestReportsWorkerHealth(t *testing.T) {
+	e := newEnv(t)
+	blocked := make(chan struct{})
+	release := sync.OnceFunc(func() { close(blocked) })
+	stop := e.start("w", 3, handler.Registry{"slow": func(context.Context, json.RawMessage) (any, error) {
+		<-blocked
+		return nil, nil
+	}})
+	t.Cleanup(release)
+	id := e.queueTask("slow", `{}`)
+
+	check := func(condition string) func() bool {
+		return func() (ok bool) {
+			// A missing row counts as false.
+			_ = e.db.QueryRow(t.Context(), "select "+condition+" from workers where id = 'w'").Scan(&ok)
+			return ok
+		}
+	}
+	e.waitFor("a heartbeat reports the running task", check(
+		"concurrency = 3 and running_tasks = 1 and last_seen_at > started_at and stopped_at is null"))
+
+	var worker string
+	if err := e.db.QueryRow(t.Context(), "select worker_id from tasks where id = $1", id).Scan(&worker); err != nil {
+		t.Fatal(err)
+	}
+	if worker != "w" {
+		t.Errorf("the task ran on worker %q, want w", worker)
+	}
+
+	release()
+	stop()
+	if !check("stopped_at is not null and running_tasks = 0")() {
+		t.Error("shutdown was not recorded")
+	}
+}
+
+func TestKeepsLeaseWhileTaskRuns(t *testing.T) {
+	e := newEnv(t)
+	id := e.queueTask("sleep", `{"seconds": 1}`)
+	e.start("w", 1, handler.Builtin())
+	e.waitFor("the task starts", func() bool { return e.outcome(id).status == "RUNNING" })
+
+	// The task takes several times longer than the lease.
+	for e.outcome(id).status == "RUNNING" {
+		var expired bool
+		err := e.db.QueryRow(t.Context(),
+			"select status = 'RUNNING' and lease_expires_at < now() from tasks where id = $1", id).Scan(&expired)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if expired {
+			t.Fatal("the lease expired while the task was running")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := e.outcome(id); got.status != "COMPLETED" || got.attempt != 1 {
+		t.Errorf("got %+v, want completed on the first attempt", got)
+	}
+}
+
+func TestTakesOverMessagesFromCrashedWorkers(t *testing.T) {
+	e := newEnv(t)
+	finished := e.queueTask("echo", `{}`)
+	neverStarted := e.queueTask("echo", `{}`)
+	e.exec("update tasks set status = 'COMPLETED' where id = $1", finished)
+
+	crashed, err := queue.New(t.Context(), e.rdb, "crashed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if messages, err := crashed.Read(t.Context(), 10); err != nil || len(messages) != 2 {
+		t.Fatalf("got %v, %v, want 2 messages", messages, err)
+	}
+
+	e.start("w", 1, handler.Builtin())
+	e.waitFor("all tasks are done", e.allDone)
+	if got := e.outcome(neverStarted); got.status != "COMPLETED" || got.attempt != 1 {
+		t.Errorf("got %+v, want completed on the first attempt", got)
+	}
+	if got := e.outcome(finished); got.attempt != 0 {
+		t.Errorf("got %+v, want the finished task left alone", got)
+	}
+}
+
+// untilStopped is a handler that runs until its context is cancelled.
+func untilStopped(ctx context.Context, _ json.RawMessage) (any, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestStopsAttemptThatWasReplaced(t *testing.T) {
+	e := newEnv(t)
+	stopped := make(chan struct{})
+	id := e.queueTask("block", `{}`)
+	stop := e.start("w", 1, handler.Registry{"block": func(ctx context.Context, p json.RawMessage) (any, error) {
+		defer close(stopped)
+		return untilStopped(ctx, p)
+	}})
+	e.waitFor("the task starts", func() bool { return e.outcome(id).status == "RUNNING" })
+
+	// Another worker has taken over.
+	e.exec("update tasks set attempt = 2, worker_id = 'other'")
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the old attempt kept running")
+	}
+	stop()
+
+	if got, want := e.outcome(id), (outcome{status: "RUNNING", attempt: 2}); got != want {
+		t.Errorf("got %+v, want the new attempt untouched: %+v", got, want)
+	}
+}
+
+func TestDiscardsResultOfReplacedAttempt(t *testing.T) {
+	e := newEnv(t)
+	id := e.addTask("echo", `{}`)
+	s := store.New(e.db, "slow")
+	old, err := s.Claim(t.Context(), id, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.exec("update tasks set attempt = 2")
+
+	if err := s.Complete(t.Context(), old, json.RawMessage(`"old"`)); !errors.Is(err, store.ErrStale) {
+		t.Errorf("complete: got %v, want ErrStale", err)
+	}
+	if _, err := s.Fail(t.Context(), old, "old", false, 0); !errors.Is(err, store.ErrStale) {
+		t.Errorf("fail: got %v, want ErrStale", err)
+	}
+}
+
+func TestStopsTasksOnceLeaseEndsWithoutDatabase(t *testing.T) {
+	db := testenv.Postgres(t)
+	db.Close()
+	e := New(nil, store.New(db, "w"), nil, slog.New(slog.DiscardHandler), Config{Lease: 50 * time.Millisecond})
+
+	ctx, stop := context.WithCancelCause(t.Context())
+	defer e.track(store.Attempt{TaskID: "00000000-0000-0000-0000-000000000000", Number: 1}, stop)()
+
+	e.beat(t.Context())
+	if ctx.Err() != nil {
+		t.Fatal("the task was stopped while its lease was still valid")
+	}
+	time.Sleep(60 * time.Millisecond)
+	e.beat(t.Context())
+	if !errors.Is(context.Cause(ctx), errLeaseLost) {
+		t.Errorf("got %v, want the task stopped because its lease was lost", context.Cause(ctx))
+	}
+}
+
+func TestCancelsRunningTask(t *testing.T) {
+	e := newEnv(t)
+	id := e.queueTask("block", `{}`)
+	e.start("w", 1, handler.Registry{"block": untilStopped})
+	e.waitFor("the task starts", func() bool { return e.outcome(id).status == "RUNNING" })
+
+	e.exec("update tasks set cancel_requested_at = now()")
+	e.waitFor("all tasks are done", e.allDone)
+	if got, want := e.outcome(id), (outcome{status: "CANCELLED", attempt: 1}); got != want {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestGivesBackTasksThatOutlastShutdown(t *testing.T) {
+	e := newEnv(t)
+	id := e.queueTask("block", `{}`)
+	stop := e.start("w", 1, handler.Registry{"block": untilStopped})
+	e.exec("update tasks set max_attempts = 1")
+	e.waitFor("the task starts", func() bool { return e.outcome(id).status == "RUNNING" })
+	stop()
+
+	want := outcome{status: "RETRYING", err: "the worker shut down before the task finished", attempt: 1}
+	if got := e.outcome(id); got != want {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+	consumers, err := e.rdb.XInfoConsumers(t.Context(), defaultStream, "workers").Result()
+	if err != nil || len(consumers) != 0 {
+		t.Errorf("got consumers %v, %v, want none left", consumers, err)
+	}
+
+	// The interrupted attempt did not use up the only one allowed, but a real failure does.
+	e.exec("update tasks set status = 'QUEUED'")
+	e.send(defaultStream, id)
+	e.start("w2", 1, handler.Registry{"block": func(context.Context, json.RawMessage) (any, error) {
+		return nil, errors.New("failed")
+	}})
+	e.waitFor("all tasks are done", e.allDone)
+	if got, want := e.outcome(id), (outcome{status: "DEAD_LETTER", err: "failed", attempt: 2}); got != want {
+		t.Errorf("got %+v, want %+v", got, want)
 	}
 }
 
