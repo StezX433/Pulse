@@ -77,8 +77,7 @@ stateDiagram-v2
 
 ## Running locally
 
-You need Node.js 22.13 or later and Docker. So far only the task API is available: tasks are stored,
-but nothing runs them yet.
+You need Node.js 22.13 or later, Go 1.27.1 or later, and Docker.
 
 ```sh
 cp .env.example .env
@@ -86,10 +85,17 @@ npm install
 docker compose up -d --wait
 npm run db:migrate
 npm run keys -- create local     # prints an API key
-npm run start:api
 ```
 
-Then, in another terminal, with your key in `PULSE_API_KEY`:
+Start each service in its own terminal. You can run several workers and schedulers.
+
+```sh
+npm run start:api
+npm run start:scheduler
+npm run start:worker
+```
+
+Then submit a task, with your key in `PULSE_API_KEY`:
 
 ```sh
 curl http://localhost:3000/tasks \
@@ -106,7 +112,24 @@ curl http://localhost:3000/tasks \
 | `POST /tasks/:id/cancel` | Cancel a task that has not started                                   |
 | `GET /health`            | Check that the API can reach the database. Needs no API key          |
 
-Run the tests with `npm test`. They need PostgreSQL running, and use temporary databases.
+### Task types
+
+| Type    | What it does                                                            |
+| ------- | ----------------------------------------------------------------------- |
+| `echo`  | Returns its payload                                                     |
+| `sleep` | Waits for the number of seconds in the payload, such as `{"seconds": 5}` |
+
+Add your own in [`worker/internal/handler`](worker/internal/handler/builtin.go).
+
+### Current limits
+
+Failed tasks move straight to `DEAD_LETTER`, because retries are not implemented yet. `maxAttempts` and
+`timeoutSeconds` are stored but have no effect. If a worker crashes, its running tasks stay `RUNNING`.
+
+### Tests
+
+Run `npm test` for the TypeScript services and `npm run test:worker` for the worker. Both need
+PostgreSQL and Redis running. They use temporary databases, and Redis databases 14 and 15.
 
 ## License
 
