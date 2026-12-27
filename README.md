@@ -142,6 +142,8 @@ Add your own in [`worker/internal/handler`](worker/internal/handler/builtin.go).
 
 [Schedules](docs/schedules.md) explains cron expressions, time zones and missed runs.
 
+[Workflows](docs/workflows.md) explains how to chain tasks and pass results between them.
+
 Handlers can run more than once for the same task, so they must be safe to repeat. See
 [Reliability](docs/reliability.md) for what Pulse guarantees and how it recovers from failures.
 
