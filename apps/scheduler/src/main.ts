@@ -1,10 +1,9 @@
 import { createPool } from '@pulse/db';
 import { pino } from 'pino';
 import { loadConfig } from './config.js';
+import { dispatchDueTasks } from './dispatch.js';
 import { createRedis } from './redis.js';
 import { repeat } from './repeat.js';
-
-const HEALTH_INTERVAL_MS = 10_000;
 
 const config = loadConfig(process.env);
 const log = pino({ level: config.LOG_LEVEL });
@@ -29,13 +28,13 @@ log.info('scheduler started');
 
 await repeat(
   async () => {
-    await Promise.all([pool.query('select 1'), redis.ping()]);
-    log.debug('connections are healthy');
+    const count = await dispatchDueTasks(pool, redis);
+    if (count > 0) log.info({ count }, 'queued due tasks');
   },
   {
-    intervalMs: HEALTH_INTERVAL_MS,
+    intervalMs: config.DISPATCH_INTERVAL_MS,
     signal: stopping.signal,
-    onError: (error) => log.error({ err: error }, 'health check failed'),
+    onError: (error) => log.error({ err: error }, 'could not queue due tasks'),
   },
 );
 
