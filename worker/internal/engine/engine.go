@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/StezX433/Pulse/worker/internal/handler"
@@ -30,13 +31,17 @@ type Engine struct {
 	handlers handler.Registry
 	log      *slog.Logger
 	cfg      Config
-	// slots holds one item for each running task.
-	slots chan struct{}
+	// slots limits concurrency. It holds one item for each running task, and for each task that may
+	// start once the queue has been read.
+	slots   chan struct{}
+	running atomic.Int32
 }
 
 type Config struct {
 	// Concurrency is how many tasks run at the same time.
 	Concurrency int
+	// Heartbeat is how often the worker reports that it is alive.
+	Heartbeat time.Duration
 	// Backoff returns how long to wait before a retry, given how many times the task has failed.
 	Backoff func(failures int) time.Duration
 }
@@ -49,7 +54,25 @@ func New(q *queue.Queue, s *store.Store, h handler.Registry, log *slog.Logger, c
 }
 
 // Run runs tasks until ctx is cancelled, then waits for the running ones to finish.
-func (e *Engine) Run(ctx context.Context) {
+func (e *Engine) Run(ctx context.Context) error {
+	if err := e.store.Register(ctx, e.cfg.Concurrency); err != nil {
+		return err
+	}
+	// Keeps going during shutdown, while tasks are still running.
+	heartbeatCtx, stopHeartbeat := context.WithCancel(context.WithoutCancel(ctx))
+	var heartbeat sync.WaitGroup
+	heartbeat.Go(func() { e.heartbeat(heartbeatCtx) })
+
+	e.runTasks(ctx)
+
+	stopHeartbeat()
+	heartbeat.Wait()
+	unregisterCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ioTimeout)
+	defer cancel()
+	return e.store.Unregister(unregisterCtx)
+}
+
+func (e *Engine) runTasks(ctx context.Context) {
 	var running sync.WaitGroup
 	defer running.Wait()
 
@@ -65,6 +88,8 @@ func (e *Engine) Run(ctx context.Context) {
 		for _, message := range messages {
 			running.Go(func() {
 				defer e.releaseSlots(1)
+				e.running.Add(1)
+				defer e.running.Add(-1)
 				// Tasks that have started are allowed to finish.
 				e.process(context.WithoutCancel(ctx), message)
 			})

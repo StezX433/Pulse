@@ -41,11 +41,13 @@ type Task struct {
 }
 
 type Store struct {
-	db *pgxpool.Pool
+	db     *pgxpool.Pool
+	worker string
 }
 
-func New(db *pgxpool.Pool) *Store {
-	return &Store{db: db}
+// New returns a store that acts on behalf of the given worker.
+func New(db *pgxpool.Pool, worker string) *Store {
+	return &Store{db: db, worker: worker}
 }
 
 // Claim marks a queued task as running. If a message is delivered to several workers, only one of
@@ -60,10 +62,10 @@ func (s *Store) Claim(ctx context.Context, id string) (Task, error) {
 	var timeoutSeconds int
 	err := s.db.QueryRow(ctx, `
 		update tasks
-		set status = 'RUNNING', attempt = attempt + 1, started_at = now(), error = null
+		set status = 'RUNNING', attempt = attempt + 1, worker_id = $2, started_at = now(), error = null
 		where id = $1 and status = 'QUEUED'
 		returning id::text, type, payload, attempt, attempt - uncounted_attempts,
-			timeout_seconds`, uuid,
+			timeout_seconds`, uuid, s.worker,
 	).Scan(&t.ID, &t.Type, &t.Payload, &t.Attempt, &t.Tries, &timeoutSeconds)
 
 	if errors.Is(err, pgx.ErrNoRows) {

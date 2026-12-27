@@ -41,10 +41,14 @@ func (e env) start(name string, concurrency int, handlers handler.Registry) (sto
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		New(q, store.New(e.db), handlers, slog.New(slog.DiscardHandler), Config{
+		err := New(q, store.New(e.db, name), handlers, slog.New(slog.DiscardHandler), Config{
 			Concurrency: concurrency,
+			Heartbeat:   20 * time.Millisecond,
 			Backoff:     func(int) time.Duration { return time.Minute },
 		}).Run(ctx)
+		if err != nil {
+			e.Error(err)
+		}
 	}()
 	stop = sync.OnceFunc(func() {
 		cancel()
@@ -318,6 +322,42 @@ func TestFinishesRunningTaskOnShutdown(t *testing.T) {
 	}
 	if got := e.outcome(waiting); got.status != "QUEUED" {
 		t.Errorf("waiting task: got %+v, want it left in the queue", got)
+	}
+}
+
+func TestReportsWorkerHealth(t *testing.T) {
+	e := newEnv(t)
+	blocked := make(chan struct{})
+	release := sync.OnceFunc(func() { close(blocked) })
+	stop := e.start("w", 3, handler.Registry{"slow": func(context.Context, json.RawMessage) (any, error) {
+		<-blocked
+		return nil, nil
+	}})
+	t.Cleanup(release)
+	id := e.queueTask("slow", `{}`)
+
+	check := func(condition string) func() bool {
+		return func() (ok bool) {
+			// A missing row counts as false.
+			_ = e.db.QueryRow(t.Context(), "select "+condition+" from workers where id = 'w'").Scan(&ok)
+			return ok
+		}
+	}
+	e.waitFor("a heartbeat reports the running task", check(
+		"concurrency = 3 and running_tasks = 1 and last_seen_at > started_at and stopped_at is null"))
+
+	var worker string
+	if err := e.db.QueryRow(t.Context(), "select worker_id from tasks where id = $1", id).Scan(&worker); err != nil {
+		t.Fatal(err)
+	}
+	if worker != "w" {
+		t.Errorf("the task ran on worker %q, want w", worker)
+	}
+
+	release()
+	stop()
+	if !check("stopped_at is not null and running_tasks = 0")() {
+		t.Error("shutdown was not recorded")
 	}
 }
 

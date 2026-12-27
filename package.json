@@ -24,7 +24,7 @@
     "keys": "tsc -b && node --env-file-if-exists=.env apps/api/dist/auth/cli.js",
     "start:scheduler": "tsc -b && node --env-file-if-exists=.env apps/scheduler/dist/main.js",
     "start:worker": "node --env-file-if-exists=.env scripts/worker.js",
-    "test:worker": "go -C worker test ./..."
+    "test:worker": "go -C worker test -timeout 2m ./..."
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
