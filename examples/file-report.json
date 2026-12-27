@@ -1,0 +1,48 @@
+{
+  "name": "File report",
+  "steps": [
+    {
+      "key": "download",
+      "type": "echo",
+      "payload": { "path": { "$from": "input.file" }, "rows": 1200 }
+    },
+    {
+      "key": "validate",
+      "type": "echo",
+      "dependsOn": ["download"],
+      "payload": { "path": { "$from": "download.path" }, "valid": true }
+    },
+    {
+      "key": "process-sales",
+      "type": "sleep",
+      "dependsOn": ["validate"],
+      "payload": { "seconds": 2 }
+    },
+    {
+      "key": "process-refunds",
+      "type": "sleep",
+      "dependsOn": ["validate"],
+      "payload": { "seconds": 1 }
+    },
+    {
+      "key": "report",
+      "type": "echo",
+      "dependsOn": ["process-sales", "process-refunds"],
+      "payload": {
+        "file": "report.pdf",
+        "source": { "$from": "download.path" },
+        "rows": { "$from": "download.rows" }
+      }
+    },
+    {
+      "key": "notify",
+      "type": "echo",
+      "priority": "high",
+      "dependsOn": ["report"],
+      "payload": {
+        "to": { "$from": "input.email" },
+        "attachment": { "$from": "report.file" }
+      }
+    }
+  ]
+}
