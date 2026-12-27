@@ -30,9 +30,17 @@ func (s *Store) RenewLeases(
 	}
 
 	rows, err := s.db.Query(ctx, `
+		with held as (
+			select tasks.id from tasks
+			join unnest($1::uuid[], $2::int[]) as given (id, attempt)
+				on tasks.id = given.id and tasks.attempt = given.attempt
+			where tasks.status = 'RUNNING'
+			-- Every query that locks several running tasks uses this order, so none can deadlock.
+			order by tasks.id
+			for update of tasks
+		)
 		update tasks set lease_expires_at = now() + $3
-		from unnest($1::uuid[], $2::int[]) as held (id, attempt)
-		where tasks.id = held.id and tasks.attempt = held.attempt and tasks.status = 'RUNNING'
+		from held where tasks.id = held.id
 		returning tasks.id::text, tasks.attempt, tasks.cancel_requested_at is not null`,
 		ids, numbers, lease)
 	if err != nil {
