@@ -33,6 +33,8 @@ type Engine struct {
 	// slots limits concurrency. It holds one item for each running task, and for each task that may
 	// start once the queue has been read.
 	slots chan struct{}
+	// reclaimedAt is when the queue was last checked for abandoned messages.
+	reclaimedAt time.Time
 
 	mu      sync.Mutex
 	running map[store.Attempt]struct{}
@@ -127,7 +129,7 @@ func (e *Engine) releaseSlots(n int) {
 
 // read returns up to max messages. If there are none, it waits a little before returning.
 func (e *Engine) read(ctx context.Context, max int) []queue.Message {
-	messages, err := e.queue.Read(ctx, max)
+	messages, err := e.readQueue(ctx, max)
 	if err != nil && ctx.Err() == nil {
 		e.log.Error("could not read the queue", "error", err)
 		wait(ctx, errorDelay)
@@ -135,6 +137,19 @@ func (e *Engine) read(ctx context.Context, max int) []queue.Message {
 		wait(ctx, idleDelay)
 	}
 	return messages
+}
+
+// readQueue looks for messages abandoned by other workers from time to time, and for new ones
+// otherwise.
+func (e *Engine) readQueue(ctx context.Context, max int) ([]queue.Message, error) {
+	if time.Since(e.reclaimedAt) >= e.cfg.Lease {
+		messages, err := e.queue.Reclaim(ctx, max, e.cfg.Lease)
+		if err != nil || len(messages) > 0 {
+			return messages, err
+		}
+		e.reclaimedAt = time.Now()
+	}
+	return e.queue.Read(ctx, max)
 }
 
 func wait(ctx context.Context, d time.Duration) {

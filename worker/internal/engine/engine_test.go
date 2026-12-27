@@ -138,6 +138,18 @@ func (e env) queueIsEmpty() bool {
 	return left == 0 && pending.Count == 0
 }
 
+// allDone reports whether no task is queued or running, and no message is left. A message can be
+// removed while its task is still running.
+func (e env) allDone() (done bool) {
+	e.Helper()
+	err := e.db.QueryRow(e.Context(),
+		"select not exists (select from tasks where status in ('QUEUED', 'RUNNING'))").Scan(&done)
+	if err != nil {
+		e.Fatal(err)
+	}
+	return done && e.queueIsEmpty()
+}
+
 func TestSavesOutcomes(t *testing.T) {
 	e := newEnv(t)
 	handlers := handler.Builtin()
@@ -161,7 +173,7 @@ func TestSavesOutcomes(t *testing.T) {
 	e.send(defaultStream, timesOut)
 	e.exec("update tasks set max_attempts = 1")
 	e.start("w", 4, handlers)
-	e.waitFor("the queue is empty", e.queueIsEmpty)
+	e.waitFor("all tasks are done", e.allDone)
 
 	want := outcome{status: "COMPLETED", result: `{"n": 1}`, attempt: 1}
 	if got := e.outcome(echo); got != want {
@@ -234,7 +246,7 @@ func TestDoesNotRetryPermanentErrors(t *testing.T) {
 	e := newEnv(t)
 	id := e.queueTask("sleep", `{"seconds": -1}`)
 	e.start("w", 1, handler.Builtin())
-	e.waitFor("the queue is empty", e.queueIsEmpty)
+	e.waitFor("all tasks are done", e.allDone)
 
 	want := outcome{status: "DEAD_LETTER", err: "seconds must be between 0 and 86400", attempt: 1}
 	if got := e.outcome(id); got != want {
@@ -258,7 +270,7 @@ func TestRunsDuplicateMessagesOnce(t *testing.T) {
 	}
 	e.start("w1", 5, handlers)
 	e.start("w2", 5, handlers)
-	e.waitFor("the queue is empty", e.queueIsEmpty)
+	e.waitFor("all tasks are done", e.allDone)
 
 	if got := runs.Load(); got != 50 {
 		t.Errorf("handlers ran %d times, want 50", got)
@@ -273,7 +285,7 @@ func TestSkipsTasksThatAreNotQueued(t *testing.T) {
 	e.send(defaultStream, "not-a-uuid")
 
 	e.start("w", 1, handler.Builtin())
-	e.waitFor("the queue is empty", e.queueIsEmpty)
+	e.waitFor("all tasks are done", e.allDone)
 
 	if got := e.outcome(cancelled); got != (outcome{status: "CANCELLED"}) {
 		t.Errorf("got %+v, want an untouched cancelled task", got)
@@ -296,7 +308,7 @@ func TestLimitsConcurrency(t *testing.T) {
 		e.queueTask("busy", `{}`)
 	}
 	e.start("w", 4, handlers)
-	e.waitFor("the queue is empty", e.queueIsEmpty)
+	e.waitFor("all tasks are done", e.allDone)
 
 	if got := peak.Load(); got != 4 {
 		t.Errorf("at most %d tasks ran together, want 4", got)
@@ -384,6 +396,30 @@ func TestKeepsLeaseWhileTaskRuns(t *testing.T) {
 	}
 	if got := e.outcome(id); got.status != "COMPLETED" || got.attempt != 1 {
 		t.Errorf("got %+v, want completed on the first attempt", got)
+	}
+}
+
+func TestTakesOverMessagesFromCrashedWorkers(t *testing.T) {
+	e := newEnv(t)
+	finished := e.queueTask("echo", `{}`)
+	neverStarted := e.queueTask("echo", `{}`)
+	e.exec("update tasks set status = 'COMPLETED' where id = $1", finished)
+
+	crashed, err := queue.New(t.Context(), e.rdb, "crashed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if messages, err := crashed.Read(t.Context(), 10); err != nil || len(messages) != 2 {
+		t.Fatalf("got %v, %v, want 2 messages", messages, err)
+	}
+
+	e.start("w", 1, handler.Builtin())
+	e.waitFor("all tasks are done", e.allDone)
+	if got := e.outcome(neverStarted); got.status != "COMPLETED" || got.attempt != 1 {
+		t.Errorf("got %+v, want completed on the first attempt", got)
+	}
+	if got := e.outcome(finished); got.attempt != 0 {
+		t.Errorf("got %+v, want the finished task left alone", got)
 	}
 }
 

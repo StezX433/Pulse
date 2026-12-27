@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/redis/go-redis/v9"
 )
@@ -114,12 +115,46 @@ func (q *Queue) readStream(ctx context.Context, stream string, max int) ([]Messa
 		return nil, fmt.Errorf("read %s: %w", stream, err)
 	}
 
+	return toMessages(stream, result[0].Messages), nil
+}
+
+// Reclaim takes over up to max messages that were given to a worker at least minIdle ago but never
+// acknowledged, for example because that worker crashed.
+//
+// The message may belong to a task that is still running. Taking it is harmless: the task cannot be
+// claimed twice, and the message is no longer needed once the task has started.
+func (q *Queue) Reclaim(ctx context.Context, max int, minIdle time.Duration) ([]Message, error) {
 	var messages []Message
-	for _, entry := range result[0].Messages {
-		taskID, _ := entry.Values[taskIDField].(string)
-		messages = append(messages, Message{TaskID: taskID, stream: stream, id: entry.ID})
+	for _, stream := range streams {
+		if len(messages) == max {
+			break
+		}
+		found, _, err := q.rdb.XAutoClaim(ctx, &redis.XAutoClaimArgs{
+			Stream:   stream,
+			Group:    group,
+			Consumer: q.consumer,
+			MinIdle:  minIdle,
+			Start:    "0",
+			Count:    int64(max - len(messages)),
+		}).Result()
+		if err != nil && strings.HasPrefix(err.Error(), "NOGROUP") {
+			return messages, q.createGroups(ctx)
+		}
+		if err != nil {
+			return messages, fmt.Errorf("reclaim from %s: %w", stream, err)
+		}
+		messages = append(messages, toMessages(stream, found)...)
 	}
 	return messages, nil
+}
+
+func toMessages(stream string, entries []redis.XMessage) []Message {
+	messages := make([]Message, len(entries))
+	for i, entry := range entries {
+		taskID, _ := entry.Values[taskIDField].(string)
+		messages[i] = Message{TaskID: taskID, stream: stream, id: entry.ID}
+	}
+	return messages
 }
 
 // Ack removes a handled message from the queue.
