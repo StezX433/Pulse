@@ -1,4 +1,4 @@
-import type { Pool } from '@pulse/db';
+import { transaction, type Pool } from '@pulse/db';
 import { nextRun } from '@pulse/shared';
 import type { FastifyInstance } from 'fastify';
 import { HttpError } from '../errors.js';
@@ -45,9 +45,7 @@ export function scheduleRoutes(app: FastifyInstance, pool: Pool) {
     const { id } = scheduleIdSchema.parse(request.params);
     const changes = scheduleChangesSchema.parse(request.body);
 
-    const client = await pool.connect();
-    try {
-      await client.query('begin');
+    return transaction(pool, async (client) => {
       // The lock keeps the scheduler from moving next_run_at in between.
       const current = await client.query<ScheduleRow>(
         'select * from schedules where id = $1 for update',
@@ -71,14 +69,8 @@ export function scheduleRoutes(app: FastifyInstance, pool: Pool) {
           [...toValues({ name, cron, timezone, task }, next), id],
         ),
       );
-      await client.query('commit');
       return toSchedule(rows[0]!);
-    } catch (error) {
-      await client.query('rollback');
-      throw error;
-    } finally {
-      client.release();
-    }
+    });
   });
 
   /** Tasks that the schedule already created are kept. */
