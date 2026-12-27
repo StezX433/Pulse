@@ -294,7 +294,21 @@ describe('POST /tasks/:id/cancel', () => {
     },
   );
 
-  test.each<TaskStatus>(['RUNNING', 'COMPLETED', 'DEAD_LETTER', 'SKIPPED'])(
+  test('asks the worker to stop a running task', async () => {
+    const { id } = (await create({ type: 'echo' })).body;
+    await setStatus(id, 'RUNNING');
+
+    const first = await cancel(id);
+    expect(first.status).toBe(202);
+    expect(first.body).toMatchObject({ status: 'RUNNING', finishedAt: null });
+    expect(first.body.cancelRequestedAt).not.toBeNull();
+
+    const second = await cancel(id);
+    expect(second.status).toBe(202);
+    expect(second.body.cancelRequestedAt).toBe(first.body.cancelRequestedAt);
+  });
+
+  test.each<TaskStatus>(['COMPLETED', 'DEAD_LETTER', 'SKIPPED'])(
     'refuses to cancel a %s task',
     async (from) => {
       const { id } = (await create({ type: 'echo' })).body;

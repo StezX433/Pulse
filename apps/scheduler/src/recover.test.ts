@@ -50,6 +50,14 @@ test('retries abandoned tasks until their attempts run out', async () => {
   ]);
 });
 
+test('cancels an abandoned task if that was requested', async () => {
+  await addRunningTask(1, '-1 second');
+  await pool.query('update tasks set cancel_requested_at = now()');
+
+  await recoverAbandonedTasks(pool);
+  expect(await tasks()).toMatchObject([{ status: 'CANCELLED', error: null, finished: true }]);
+});
+
 test('leaves tasks with a valid lease alone', async () => {
   await addRunningTask(1, '10 seconds');
   expect(await recoverAbandonedTasks(pool)).toBe(0);

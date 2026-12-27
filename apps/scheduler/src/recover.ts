@@ -5,7 +5,8 @@ const BATCH_SIZE = 500;
 /**
  * Ends attempts whose lease has expired, because their worker crashed or lost its connection. The
  * tasks are retried at once if they have attempts left, so a task that always crashes its worker
- * cannot do so forever. Returns how many there were.
+ * cannot do so forever. If someone had asked to cancel a task, it is cancelled instead. Returns how
+ * many there were.
  */
 export async function recoverAbandonedTasks(pool: Pool): Promise<number> {
   let total = 0;
@@ -20,7 +21,9 @@ export async function recoverAbandonedTasks(pool: Pool): Promise<number> {
        )
        update tasks set
          status = next_status,
-         error = 'Worker ' || coalesce(worker_id, 'unknown') || ' stopped responding',
+         error = case when next_status <> 'CANCELLED'
+           then 'Worker ' || coalesce(worker_id, 'unknown') || ' stopped responding'
+         end,
          run_at = case when next_status = 'RETRYING' then now() else run_at end,
          finished_at = case when next_status = 'RETRYING' then null else now() end
        from abandoned where tasks.id = abandoned.id`,

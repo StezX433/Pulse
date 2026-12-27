@@ -89,7 +89,8 @@ func (s *Store) Complete(ctx context.Context, t Task, result json.RawMessage) er
 }
 
 // Fail records why an attempt failed, and returns the task's new status. If the task may be tried
-// again, that happens after retryDelay. Permanent failures are not tried again.
+// again, that happens after retryDelay. Permanent failures are not tried again. If someone asked to
+// cancel the task, it is cancelled instead.
 func (s *Store) Fail(
 	ctx context.Context, t Task, reason string, permanent bool, retryDelay time.Duration,
 ) (status string, err error) {
@@ -98,7 +99,7 @@ func (s *Store) Fail(
 	return s.finish(ctx, t, `
 		update tasks set
 			status = next.status,
-			error = $3,
+			error = case when next.status <> 'CANCELLED' then $3 end,
 			run_at = case when next.status = 'RETRYING' then now() + $4 else run_at end,
 			finished_at = case when next.status = 'RETRYING' then null else now() end
 		from (

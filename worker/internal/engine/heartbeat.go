@@ -40,13 +40,17 @@ func (e *Engine) beat(ctx context.Context) {
 	}
 
 	leaseEnd := time.Now().Add(e.cfg.Lease)
-	renewed, err := e.store.RenewLeases(ctx, slices.Collect(maps.Keys(running)), e.cfg.Lease)
+	renewals, err := e.store.RenewLeases(ctx, slices.Collect(maps.Keys(running)), e.cfg.Lease)
 	if err != nil {
 		e.log.Error("could not renew leases", "error", err)
 	}
 	for attempt, task := range running {
+		renewal, renewed := renewals[attempt]
 		switch {
-		case err == nil && renewed[attempt]:
+		case renewed && renewal.CancelRequested:
+			task.leaseEnd = leaseEnd
+			task.stop(errCancelRequested)
+		case renewed:
 			task.leaseEnd = leaseEnd
 		case err == nil || time.Now().After(task.leaseEnd):
 			// Another worker may be running the task by now.
@@ -55,7 +59,10 @@ func (e *Engine) beat(ctx context.Context) {
 	}
 }
 
-var errLeaseLost = errors.New("the worker lost its lease on the task")
+var (
+	errLeaseLost       = errors.New("the worker lost its lease on the task")
+	errCancelRequested = errors.New("cancelled on request")
+)
 
 type runningTask struct {
 	stop context.CancelCauseFunc
