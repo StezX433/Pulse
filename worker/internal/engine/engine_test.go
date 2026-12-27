@@ -44,9 +44,10 @@ func (e env) start(name string, concurrency int, handlers handler.Registry) (sto
 	go func() {
 		defer close(done)
 		err := New(q, store.New(e.db, name), handlers, slog.New(slog.DiscardHandler), Config{
-			Concurrency: concurrency,
-			Lease:       testLease,
-			Backoff:     func(int) time.Duration { return time.Minute },
+			Concurrency:   concurrency,
+			Lease:         testLease,
+			ShutdownGrace: 500 * time.Millisecond,
+			Backoff:       func(int) time.Duration { return time.Minute },
 		}).Run(ctx)
 		if err != nil {
 			e.Error(err)
@@ -499,6 +500,35 @@ func TestCancelsRunningTask(t *testing.T) {
 	e.exec("update tasks set cancel_requested_at = now()")
 	e.waitFor("all tasks are done", e.allDone)
 	if got, want := e.outcome(id), (outcome{status: "CANCELLED", attempt: 1}); got != want {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestGivesBackTasksThatOutlastShutdown(t *testing.T) {
+	e := newEnv(t)
+	id := e.queueTask("block", `{}`)
+	stop := e.start("w", 1, handler.Registry{"block": untilStopped})
+	e.exec("update tasks set max_attempts = 1")
+	e.waitFor("the task starts", func() bool { return e.outcome(id).status == "RUNNING" })
+	stop()
+
+	want := outcome{status: "RETRYING", err: "the worker shut down before the task finished", attempt: 1}
+	if got := e.outcome(id); got != want {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+	consumers, err := e.rdb.XInfoConsumers(t.Context(), defaultStream, "workers").Result()
+	if err != nil || len(consumers) != 0 {
+		t.Errorf("got consumers %v, %v, want none left", consumers, err)
+	}
+
+	// The interrupted attempt did not use up the only one allowed, but a real failure does.
+	e.exec("update tasks set status = 'QUEUED'")
+	e.send(defaultStream, id)
+	e.start("w2", 1, handler.Registry{"block": func(context.Context, json.RawMessage) (any, error) {
+		return nil, errors.New("failed")
+	}})
+	e.waitFor("all tasks are done", e.allDone)
+	if got, want := e.outcome(id), (outcome{status: "DEAD_LETTER", err: "failed", attempt: 2}); got != want {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
 }

@@ -124,3 +124,17 @@ func (s *Store) finish(ctx context.Context, t Task, query string, args ...any) (
 	}
 	return status, nil
 }
+
+// Release gives back a task that the worker had to stop. It runs again soon, and the interrupted
+// attempt does not count towards the limit.
+func (s *Store) Release(ctx context.Context, t Task, reason string) (status string, err error) {
+	return s.finish(ctx, t, `
+		update tasks set
+			status = case when cancel_requested_at is null then 'RETRYING' else 'CANCELLED' end,
+			error = case when cancel_requested_at is null then $3 end,
+			run_at = now(),
+			finished_at = case when cancel_requested_at is not null then now() end,
+			uncounted_attempts = uncounted_attempts + 1
+		where id = $1 and attempt = $2 and status = 'RUNNING'
+		returning status`, reason)
+}

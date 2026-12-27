@@ -62,6 +62,7 @@ func (e *Engine) beat(ctx context.Context) {
 var (
 	errLeaseLost       = errors.New("the worker lost its lease on the task")
 	errCancelRequested = errors.New("cancelled on request")
+	errShutdown        = errors.New("the worker shut down before the task finished")
 )
 
 type runningTask struct {
