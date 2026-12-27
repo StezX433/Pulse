@@ -84,3 +84,13 @@ test('creates one task when many runs were missed', async () => {
   expect(await runDueSchedules(pool)).toBe(1);
   expect(await runDueSchedules(pool)).toBe(0);
 });
+
+test('does not create a second task for the same run', async () => {
+  const id = await addSchedule('daily', '-1 second');
+  await runDueSchedules(pool);
+  await pool.query('update schedules set next_run_at = last_run_at');
+
+  expect(await runDueSchedules(pool)).toBe(0);
+  expect((await pool.query('select 1 from tasks')).rowCount).toBe(1);
+  expect((await getSchedule(id)).next_run_at.getTime()).toBeGreaterThan(Date.now());
+});
