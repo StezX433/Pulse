@@ -1,4 +1,9 @@
-/** Task priorities, highest first. Each one has its own Redis stream. */
-export const TASK_PRIORITIES = ['high', 'default', 'low'] as const;
-
-export type TaskPriority = (typeof TASK_PRIORITIES)[number];
+export {
+  canTransition,
+  isTerminal,
+  statusesBefore,
+  TASK_PRIORITIES,
+  TASK_STATUSES,
+  type TaskPriority,
+  type TaskStatus,
+} from './task.js';
