@@ -106,6 +106,8 @@ curl http://localhost:3000/tasks \
 | `POST /tasks/:id/cancel` | Cancel a task that has not started                                   |
 | `GET /health`            | Check that the API can reach the database. Needs no API key          |
 
+Run the tests with `npm test`. They need PostgreSQL running, and use temporary databases.
+
 ## License
 
 [MIT](LICENSE)
