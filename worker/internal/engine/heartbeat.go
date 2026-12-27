@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"time"
@@ -30,23 +31,44 @@ func (e *Engine) beat(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, min(ioTimeout, e.cfg.Lease/2))
 	defer cancel()
 
-	attempts := e.runningAttempts()
-	if err := e.store.Heartbeat(ctx, len(attempts)); err != nil {
+	running := e.runningTasks()
+	if err := e.store.Heartbeat(ctx, len(running)); err != nil {
 		e.log.Error("could not report that the worker is alive", "error", err)
 	}
-	if len(attempts) == 0 {
+	if len(running) == 0 {
 		return
 	}
-	if _, err := e.store.RenewLeases(ctx, attempts, e.cfg.Lease); err != nil {
+
+	leaseEnd := time.Now().Add(e.cfg.Lease)
+	renewed, err := e.store.RenewLeases(ctx, slices.Collect(maps.Keys(running)), e.cfg.Lease)
+	if err != nil {
 		e.log.Error("could not renew leases", "error", err)
+	}
+	for attempt, task := range running {
+		switch {
+		case err == nil && renewed[attempt]:
+			task.leaseEnd = leaseEnd
+		case err == nil || time.Now().After(task.leaseEnd):
+			// Another worker may be running the task by now.
+			task.stop(errLeaseLost)
+		}
 	}
 }
 
-// track adds a running attempt, so that its lease is renewed until untrack is called.
-func (e *Engine) track(a store.Attempt) (untrack func()) {
+var errLeaseLost = errors.New("the worker lost its lease on the task")
+
+type runningTask struct {
+	stop context.CancelCauseFunc
+	// leaseEnd is only used by the heartbeat once the task is tracked.
+	leaseEnd time.Time
+}
+
+// track adds a running attempt, so that its lease is renewed until untrack is called. If the lease is
+// lost, stop is called.
+func (e *Engine) track(a store.Attempt, stop context.CancelCauseFunc) (untrack func()) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.running[a] = struct{}{}
+	e.running[a] = &runningTask{stop: stop, leaseEnd: time.Now().Add(e.cfg.Lease)}
 
 	return func() {
 		e.mu.Lock()
@@ -55,8 +77,9 @@ func (e *Engine) track(a store.Attempt) (untrack func()) {
 	}
 }
 
-func (e *Engine) runningAttempts() []store.Attempt {
+// runningTasks returns a copy, so that tasks can start and finish while it is used.
+func (e *Engine) runningTasks() map[store.Attempt]*runningTask {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return slices.Collect(maps.Keys(e.running))
+	return maps.Clone(e.running)
 }
