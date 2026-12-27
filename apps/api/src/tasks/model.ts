@@ -24,7 +24,7 @@ export type TaskSettings = z.infer<typeof taskSettingsSchema>;
 
 export const SUMMARY_COLUMNS = `
   id, type, priority, status, run_at, attempt, max_attempts, timeout_seconds, error, worker_id,
-  schedule_id, scheduled_for,
+  schedule_id, scheduled_for, workflow_run_id, workflow_step,
   created_at, updated_at, queued_at, started_at, cancel_requested_at, finished_at`;
 
 export const TASK_COLUMNS = `${SUMMARY_COLUMNS}, payload, result`;
@@ -42,6 +42,8 @@ export interface TaskSummaryRow {
   worker_id: string | null;
   schedule_id: string | null;
   scheduled_for: Date | null;
+  workflow_run_id: string | null;
+  workflow_step: string | null;
   created_at: Date;
   updated_at: Date;
   queued_at: Date | null;
@@ -70,6 +72,8 @@ export function toTaskSummary(row: TaskSummaryRow) {
     workerId: row.worker_id,
     scheduleId: row.schedule_id,
     scheduledFor: row.scheduled_for,
+    workflowRunId: row.workflow_run_id,
+    workflowStep: row.workflow_step,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     queuedAt: row.queued_at,
