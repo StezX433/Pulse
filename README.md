@@ -75,6 +75,37 @@ stateDiagram-v2
 | Testing               | Vitest, Go testing               |
 | Deployment            | Docker                           |
 
+## Running locally
+
+You need Node.js 22.13 or later and Docker. So far only the task API is available: tasks are stored,
+but nothing runs them yet.
+
+```sh
+cp .env.example .env
+npm install
+docker compose up -d --wait
+npm run db:migrate
+npm run keys -- create local     # prints an API key
+npm run start:api
+```
+
+Then, in another terminal, with your key in `PULSE_API_KEY`:
+
+```sh
+curl http://localhost:3000/tasks \
+  -H "Authorization: Bearer $PULSE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"type": "echo", "payload": {"message": "hello"}}'
+```
+
+| Endpoint                 | Purpose                                                              |
+| ------------------------ | -------------------------------------------------------------------- |
+| `POST /tasks`            | Create a task. Send an `Idempotency-Key` header to make retries safe |
+| `GET /tasks`             | List tasks, filtered by `status`, `type` or `priority`               |
+| `GET /tasks/:id`         | Get a task and its history                                           |
+| `POST /tasks/:id/cancel` | Cancel a task that has not started                                   |
+| `GET /health`            | Check that the API can reach the database. Needs no API key          |
+
 ## License
 
 [MIT](LICENSE)
