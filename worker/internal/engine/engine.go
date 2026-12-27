@@ -165,12 +165,12 @@ func (e *Engine) execute(ctx context.Context, task store.Task, log *slog.Logger)
 	if runErr == nil {
 		err = e.store.Complete(ctx, task, result)
 		if errors.Is(err, store.ErrUnstorable) {
-			runErr = err
+			runErr = handler.Permanent(err)
 		}
 	}
 	if runErr != nil {
 		var status string
-		status, err = e.store.Fail(ctx, task, runErr.Error(), e.cfg.Backoff(task.Tries))
+		status, err = e.store.Fail(ctx, task, runErr.Error(), handler.IsPermanent(runErr), e.cfg.Backoff(task.Tries))
 		log = log.With("status", status)
 	}
 

@@ -4,6 +4,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"runtime/debug"
 )
@@ -26,6 +27,21 @@ func Builtin() Registry {
 		"echo":  echo,
 		"sleep": sleep,
 	}
+}
+
+type permanentError struct{ error }
+
+func (e permanentError) Unwrap() error { return e.error }
+
+// Permanent marks an error that trying again cannot fix, such as an invalid payload. The task is not
+// retried.
+func Permanent(err error) error {
+	return permanentError{err}
+}
+
+func IsPermanent(err error) bool {
+	_, ok := errors.AsType[permanentError](err)
+	return ok
 }
 
 // PanicError is returned when a handler panics.
@@ -56,7 +72,7 @@ func (r Registry) Run(ctx context.Context, taskType string, payload json.RawMess
 	}
 	encoded, err = json.Marshal(result)
 	if err != nil {
-		return nil, fmt.Errorf("encode result: %w", err)
+		return nil, Permanent(fmt.Errorf("encode result: %w", err))
 	}
 	return encoded, nil
 }

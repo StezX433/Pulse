@@ -224,6 +224,18 @@ func TestRetriesUntilAttemptsRunOut(t *testing.T) {
 	}
 }
 
+func TestDoesNotRetryPermanentErrors(t *testing.T) {
+	e := newEnv(t)
+	id := e.queueTask("sleep", `{"seconds": -1}`)
+	e.start("w", 1, handler.Builtin())
+	e.waitFor("the queue is empty", e.queueIsEmpty)
+
+	want := outcome{status: "DEAD_LETTER", err: "seconds must be between 0 and 86400", attempt: 1}
+	if got := e.outcome(id); got != want {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+}
+
 func TestRunsDuplicateMessagesOnce(t *testing.T) {
 	e := newEnv(t)
 	var runs atomic.Int32
