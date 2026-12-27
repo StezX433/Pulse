@@ -22,7 +22,10 @@ import (
 	"github.com/StezX433/Pulse/worker/internal/store"
 )
 
-const connectTimeout = 10 * time.Second
+const (
+	connectTimeout    = 10 * time.Second
+	heartbeatInterval = 5 * time.Second
+)
 
 func main() {
 	if err := run(); err != nil {
@@ -67,10 +70,14 @@ func run() error {
 
 	log = log.With("worker", name)
 	log.Info("worker started", "concurrency", cfg.Concurrency)
-	engine.New(tasks, store.New(db), handler.Builtin(), log, engine.Config{
+	err = engine.New(tasks, store.New(db, name), handler.Builtin(), log, engine.Config{
 		Concurrency: cfg.Concurrency,
+		Heartbeat:   heartbeatInterval,
 		Backoff:     engine.Backoff,
 	}).Run(ctx)
+	if err != nil {
+		return err
+	}
 	log.Info("worker stopped")
 	return nil
 }
