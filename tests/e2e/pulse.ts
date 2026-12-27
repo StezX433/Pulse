@@ -21,6 +21,16 @@ export interface Task {
   events: { to: TaskStatus; error: string | null }[];
 }
 
+export interface Run {
+  id: string;
+  status: 'RUNNING' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
+  tasks: (Omit<Task, 'events' | 'result'> & {
+    workflowStep: string;
+    startedAt: string;
+    finishedAt: string;
+  })[];
+}
+
 /** Runs every Pulse service as a real process, with its own database. */
 export class Pulse {
   private readonly processes: ChildProcess[] = [];
@@ -104,19 +114,37 @@ export class Pulse {
     return this.request('POST', `/tasks/${id}/cancel`);
   }
 
-  async waitForStatus(id: string, status: TaskStatus): Promise<Task> {
+  replayTask(id: string): Promise<Task> {
+    return this.request('POST', `/tasks/${id}/replay`);
+  }
+
+  /** Creates a workflow and starts it. */
+  async runWorkflow(workflow: object, input: object = {}): Promise<Run> {
+    const { id } = await this.request<{ id: string }>('POST', '/workflows', workflow);
+    return this.request('POST', `/workflows/${id}/runs`, { input });
+  }
+
+  waitForStatus(id: string, status: TaskStatus): Promise<Task> {
+    return this.waitFor(`/tasks/${id}`, status);
+  }
+
+  waitForRun(id: string, status: Run['status']): Promise<Run> {
+    return this.waitFor(`/runs/${id}`, status);
+  }
+
+  private async waitFor<T extends { status: string }>(path: string, status: string): Promise<T> {
     const deadline = Date.now() + 30_000;
     for (;;) {
-      const task = await this.getTask(id);
-      if (task.status === status) return task;
+      const item = await this.request<T>('GET', path);
+      if (item.status === status) return item;
       if (Date.now() > deadline) {
-        throw new Error(`Task never became ${status}: ${JSON.stringify(task)}`);
+        throw new Error(`${path} never became ${status}: ${JSON.stringify(item)}`);
       }
       await sleep(50);
     }
   }
 
-  private async request(method: string, path: string, body?: object): Promise<Task> {
+  private async request<T>(method: string, path: string, body?: object): Promise<T> {
     const response = await fetch(this.url + path, {
       method,
       headers: {
@@ -126,7 +154,7 @@ export class Pulse {
       ...(body && { body: JSON.stringify(body) }),
     });
     if (!response.ok) throw new Error(`${method} ${path}: ${await response.text()}`);
-    return (await response.json()) as Task;
+    return (await response.json()) as T;
   }
 
   /** Starts a process and waits until it logs a line containing `readyText`. */
