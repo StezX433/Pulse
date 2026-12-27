@@ -118,6 +118,11 @@ curl http://localhost:3000/tasks \
 | `PATCH /schedules/:id`   | Change a schedule. `task` is replaced as a whole                     |
 | `DELETE /schedules/:id`  | Delete a schedule, but keep the tasks it created                     |
 | `POST /schedules/:id/pause`, `/resume` | Stop and restart a schedule. Runs during a pause are not made up for |
+| `POST /workflows`        | Create a workflow: steps that wait for each other                    |
+| `GET /workflows`         | List workflows                                                       |
+| `GET /workflows/:id`     | Get a workflow                                                       |
+| `PUT /workflows/:id`     | Replace a workflow. Runs that already started are not affected       |
+| `DELETE /workflows/:id`  | Delete a workflow, but keep its runs                                 |
 | `GET /health`            | Check that the API can reach the database. Needs no API key          |
 
 ### Task types

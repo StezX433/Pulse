@@ -1,5 +1,6 @@
 import { findCronProblem, isTimezone, type TaskPriority } from '@pulse/shared';
 import { z } from 'zod';
+import { nameSchema } from '../names.js';
 import { taskSettingsSchema } from '../tasks/model.js';
 
 /** What to do about runs that are more than a minute late: create one task for all of them, or none. */
@@ -14,13 +15,7 @@ const cronSchema = z
   });
 
 export const newScheduleSchema = z.strictObject({
-  // PostgreSQL cannot store null characters, and other control characters are only confusing.
-  name: z
-    .string()
-    .trim()
-    .min(1)
-    .max(200)
-    .regex(/^\P{C}*$/u, 'Control characters are not allowed'),
+  name: nameSchema,
   cron: cronSchema,
   timezone: z.string().refine(isTimezone, 'Use a time zone such as "Asia/Kolkata"').default('UTC'),
   missedRuns: z.enum(MISSED_RUN_POLICIES).default('run_once'),
