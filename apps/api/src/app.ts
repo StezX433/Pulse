@@ -1,6 +1,7 @@
 import type { Pool } from '@pulse/db';
 import Fastify, { type FastifyInstance, type FastifyServerOptions } from 'fastify';
 import { handleError } from './errors.js';
+import { taskRoutes } from './tasks/routes.js';
 
 interface AppOptions {
   pool: Pool;
@@ -24,6 +25,8 @@ export function buildApp({ pool, logger = false }: AppOptions): FastifyInstance 
       return reply.code(503).send({ status: 'unavailable' });
     }
   });
+
+  taskRoutes(app, pool);
 
   return app;
 }
