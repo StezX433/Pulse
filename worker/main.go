@@ -66,8 +66,8 @@ func run() error {
 	context.AfterFunc(ctx, stop)
 
 	log = log.With("worker", name)
-	log.Info("worker started")
-	engine.New(tasks, store.New(db), handler.Builtin(), log).Run(ctx)
+	log.Info("worker started", "concurrency", cfg.Concurrency)
+	engine.New(tasks, store.New(db), handler.Builtin(), log, cfg.Concurrency).Run(ctx)
 	log.Info("worker stopped")
 	return nil
 }
