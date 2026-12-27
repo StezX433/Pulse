@@ -62,6 +62,13 @@ func (e env) addTask(taskType, payload string) (id string) {
 	return id
 }
 
+func (e env) exec(sql string, args ...any) {
+	e.Helper()
+	if _, err := e.db.Exec(e.Context(), sql, args...); err != nil {
+		e.Fatal(err)
+	}
+}
+
 func (e env) send(stream, id string) {
 	e.Helper()
 	err := e.rdb.XAdd(e.Context(), &redis.XAddArgs{
@@ -131,11 +138,18 @@ func TestSavesOutcomes(t *testing.T) {
 	handlers["unstorable"] = func(context.Context, json.RawMessage) (any, error) {
 		return "null character: \x00", nil
 	}
+	handlers["panic"] = func(context.Context, json.RawMessage) (any, error) {
+		panic("oops")
+	}
 
 	echo := e.queueTask("echo", `{"n": 1}`)
 	fail := e.queueTask("fail", `{}`)
 	unstorable := e.queueTask("unstorable", `{}`)
 	unknown := e.queueTask("unknown", `{}`)
+	panics := e.queueTask("panic", `{}`)
+	timesOut := e.addTask("sleep", `{"seconds": 60}`)
+	e.exec("update tasks set timeout_seconds = 1 where id = $1", timesOut)
+	e.send(defaultStream, timesOut)
 	e.start("w", 4, handlers)
 	e.waitFor("the queue is empty", e.queueIsEmpty)
 
@@ -147,6 +161,8 @@ func TestSavesOutcomes(t *testing.T) {
 		fail:       "bad\uFFFD text \uFFFD",
 		unstorable: "result cannot be stored: unsupported Unicode escape sequence",
 		unknown:    `no handler for task type "unknown"`,
+		panics:     "handler panicked: oops",
+		timesOut:   "timed out after 1s",
 	} {
 		want := outcome{status: "DEAD_LETTER", err: reason, attempt: 1}
 		if got := e.outcome(id); got != want {
@@ -181,9 +197,7 @@ func TestRunsDuplicateMessagesOnce(t *testing.T) {
 func TestSkipsTasksThatAreNotQueued(t *testing.T) {
 	e := newEnv(t)
 	cancelled := e.queueTask("echo", `{}`)
-	if _, err := e.db.Exec(t.Context(), "update tasks set status = 'CANCELLED'"); err != nil {
-		t.Fatal(err)
-	}
+	e.exec("update tasks set status = 'CANCELLED'")
 	e.send(defaultStream, "00000000-0000-0000-0000-000000000000")
 	e.send(defaultStream, "not-a-uuid")
 

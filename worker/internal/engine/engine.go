@@ -3,7 +3,9 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"time"
@@ -18,6 +20,8 @@ const (
 	idleDelay = 100 * time.Millisecond
 	// errorDelay is how long to wait after the queue could not be read.
 	errorDelay = time.Second
+	// ioTimeout limits each call to PostgreSQL or Redis while a task is being handled.
+	ioTimeout = 10 * time.Second
 )
 
 type Engine struct {
@@ -108,7 +112,9 @@ func wait(ctx context.Context, d time.Duration) {
 func (e *Engine) process(ctx context.Context, m queue.Message) {
 	log := e.log.With("task", m.TaskID)
 
-	task, err := e.store.Claim(ctx, m.TaskID)
+	claimCtx, cancel := context.WithTimeout(ctx, ioTimeout)
+	defer cancel()
+	task, err := e.store.Claim(claimCtx, m.TaskID)
 	switch {
 	case errors.Is(err, store.ErrNotClaimable):
 		log.Info("skipped a task that is not queued")
@@ -123,7 +129,9 @@ func (e *Engine) process(ctx context.Context, m queue.Message) {
 		}
 	}
 
-	if err := e.queue.Ack(ctx, m); err != nil {
+	ackCtx, cancel := context.WithTimeout(ctx, ioTimeout)
+	defer cancel()
+	if err := e.queue.Ack(ackCtx, m); err != nil {
 		log.Error("could not acknowledge message", "error", err)
 	}
 }
@@ -133,8 +141,14 @@ func (e *Engine) execute(ctx context.Context, task store.Task, log *slog.Logger)
 	log = log.With("type", task.Type, "attempt", task.Attempt)
 	start := time.Now()
 
-	result, runErr := e.handlers.Run(ctx, task.Type, task.Payload)
+	result, runErr := e.run(ctx, task)
 	log = log.With("duration", time.Since(start).String())
+	if panicErr, ok := errors.AsType[*handler.PanicError](runErr); ok {
+		log.Error("handler panicked", "error", runErr, "stack", string(panicErr.Stack))
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, ioTimeout)
+	defer cancel()
 
 	var err error
 	if runErr == nil {
@@ -158,4 +172,17 @@ func (e *Engine) execute(ctx context.Context, task store.Task, log *slog.Logger)
 		log.Info("task completed")
 	}
 	return nil
+}
+
+// run calls the handler, and stops it if it takes too long.
+func (e *Engine) run(ctx context.Context, task store.Task) (json.RawMessage, error) {
+	ctx, cancel := context.WithTimeoutCause(ctx, task.Timeout, fmt.Errorf("timed out after %s", task.Timeout))
+	defer cancel()
+
+	result, err := e.handlers.Run(ctx, task.Type, task.Payload)
+	if err != nil && ctx.Err() != nil {
+		// Say why the handler was stopped, rather than just "context deadline exceeded".
+		return nil, context.Cause(ctx)
+	}
+	return result, err
 }

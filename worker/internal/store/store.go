@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -34,6 +35,7 @@ type Task struct {
 	Payload json.RawMessage
 	// Attempt is 1 for the first run.
 	Attempt int
+	Timeout time.Duration
 }
 
 type Store struct {
@@ -53,12 +55,13 @@ func (s *Store) Claim(ctx context.Context, id string) (Task, error) {
 	}
 
 	var t Task
+	var timeoutSeconds int
 	err := s.db.QueryRow(ctx, `
 		update tasks
 		set status = 'RUNNING', attempt = attempt + 1, started_at = now(), error = null
 		where id = $1 and status = 'QUEUED'
-		returning id::text, type, payload, attempt`, uuid,
-	).Scan(&t.ID, &t.Type, &t.Payload, &t.Attempt)
+		returning id::text, type, payload, attempt, timeout_seconds`, uuid,
+	).Scan(&t.ID, &t.Type, &t.Payload, &t.Attempt, &timeoutSeconds)
 
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Task{}, ErrNotClaimable
@@ -66,6 +69,7 @@ func (s *Store) Claim(ctx context.Context, id string) (Task, error) {
 	if err != nil {
 		return Task{}, fmt.Errorf("claim task %s: %w", id, err)
 	}
+	t.Timeout = time.Duration(timeoutSeconds) * time.Second
 	return t, nil
 }
 

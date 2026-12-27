@@ -17,6 +17,11 @@ func TestRun(t *testing.T) {
 	registry["unencodable"] = func(context.Context, json.RawMessage) (any, error) {
 		return make(chan int), nil
 	}
+	registry["panic"] = func(context.Context, json.RawMessage) (any, error) {
+		var m map[string]int
+		m["x"] = 1
+		return nil, nil
+	}
 	registry["nothing"] = func(context.Context, json.RawMessage) (any, error) {
 		return nil, nil
 	}
@@ -31,6 +36,7 @@ func TestRun(t *testing.T) {
 		{name: "sleep wrong type", taskType: "sleep", payload: `{"seconds":"1"}`, wantErr: "invalid payload"},
 		{name: "no result", taskType: "nothing", want: `null`},
 		{name: "handler error", taskType: "fail", wantErr: "card declined"},
+		{name: "panic", taskType: "panic", wantErr: "handler panicked: assignment to entry in nil map"},
 		{name: "unencodable result", taskType: "unencodable", wantErr: "encode result"},
 		{name: "unknown type", taskType: "nope", wantErr: `no handler for task type "nope"`},
 	}
