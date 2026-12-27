@@ -1,7 +1,9 @@
 import type { PoolClient } from '@pulse/db';
+import { INPUT, resolveReferences } from '@pulse/shared';
 import { randomUUID } from 'node:crypto';
+import { HttpError } from '../errors.js';
 import { storeJson } from '../json.js';
-import type { WorkflowRow } from './model.js';
+import type { Step, WorkflowRow } from './model.js';
 
 /** Creates a run and a task for each of its steps. Steps that wait for others start as BLOCKED. */
 export async function startRun(
@@ -9,6 +11,7 @@ export async function startRun(
   workflow: WorkflowRow,
   input: Record<string, unknown>,
 ): Promise<string> {
+  const steps = resolveInput(workflow.steps, input);
   const run = await storeJson(
     client.query<{ id: string }>(
       `insert into workflow_runs (workflow_id, workflow_name, input)
@@ -19,7 +22,7 @@ export async function startRun(
   const runId = run.rows[0]!.id;
 
   const taskIds = new Map(workflow.steps.map(({ key }) => [key, randomUUID()]));
-  const tasks = workflow.steps.map((step, position) => ({
+  const tasks = steps.map((step, position) => ({
     ...step,
     id: taskIds.get(step.key),
     position,
@@ -48,4 +51,22 @@ export async function startRun(
     [dependencies.map(([task]) => task), dependencies.map(([, dependsOn]) => dependsOn)],
   );
   return runId;
+}
+
+/**
+ * Fills in the payloads of the steps that start right away. The scheduler does the same for the other
+ * steps later, once the results they need exist. Their use of the input is already checked here, so
+ * that a missing value is reported now.
+ */
+function resolveInput(steps: Step[], input: Record<string, unknown>): Step[] {
+  const sources = new Map([[INPUT, input]]);
+  try {
+    return steps.map((step) => {
+      const payload = resolveReferences(step.payload, sources);
+      return step.dependsOn.length === 0 ? { ...step, payload } : step;
+    });
+  } catch (error) {
+    const { message } = error as Error;
+    throw new HttpError(400, 'invalid_input', `The workflow needs a value: ${message}`);
+  }
 }

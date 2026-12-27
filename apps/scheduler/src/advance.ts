@@ -1,4 +1,5 @@
 import { transaction, type Pool, type PoolClient } from '@pulse/db';
+import { INPUT, referencedSources, resolveReferences } from '@pulse/shared';
 
 const BATCH_SIZE = 500;
 
@@ -48,9 +49,15 @@ async function advanceBatch(client: PoolClient): Promise<number> {
   return rowCount ?? 0;
 }
 
+interface ReadyStep {
+  id: string;
+  workflow_run_id: string;
+  payload: unknown;
+}
+
 async function startReadySteps(client: PoolClient, runIds: string[]): Promise<void> {
-  await client.query(
-    `update tasks set status = 'PENDING', run_at = now()
+  const { rows: ready } = await client.query<ReadyStep>(
+    `select id, workflow_run_id, payload from tasks
      where workflow_run_id = any($1) and status = 'BLOCKED'
        and not exists (
          select from task_dependencies
@@ -59,6 +66,56 @@ async function startReadySteps(client: PoolClient, runIds: string[]): Promise<vo
        )`,
     [runIds],
   );
+  if (ready.length === 0) return;
+
+  const sources = await loadSources(client, ready);
+  const started: { id: string; payload: unknown }[] = [];
+  const failed: { id: string; error: string }[] = [];
+  for (const { id, workflow_run_id, payload } of ready) {
+    try {
+      const resolved = resolveReferences(payload, sources.get(workflow_run_id) ?? new Map());
+      started.push({ id, payload: resolved });
+    } catch (error) {
+      failed.push({ id, error: `Could not fill in the payload: ${(error as Error).message}` });
+    }
+  }
+
+  // Checking the status again leaves alone steps that were cancelled in the meantime.
+  await client.query(
+    `update tasks set status = 'PENDING', run_at = now(), payload = step.payload
+     from jsonb_to_recordset($1) as step (id uuid, payload jsonb)
+     where tasks.id = step.id and status = 'BLOCKED'`,
+    [JSON.stringify(started)],
+  );
+  await client.query(
+    `update tasks set status = 'DEAD_LETTER', error = step.error, finished_at = now()
+     from jsonb_to_recordset($1) as step (id uuid, error text)
+     where tasks.id = step.id and status = 'BLOCKED'`,
+    [JSON.stringify(failed)],
+  );
+}
+
+/** Loads the values that the steps refer to, by run and then by source. */
+async function loadSources(
+  client: PoolClient,
+  steps: ReadyStep[],
+): Promise<Map<string, Map<string, unknown>>> {
+  const names = new Set(steps.flatMap(({ payload }) => [...referencedSources(payload)]));
+  const sources = new Map<string, Map<string, unknown>>();
+  if (names.size === 0) return sources;
+
+  const { rows } = await client.query<{ run_id: string; source: string; value: unknown }>(
+    `select id as run_id, $3 as source, input as value from workflow_runs where id = any($1)
+     union all
+     select workflow_run_id, workflow_step, result from tasks
+     where workflow_run_id = any($1) and workflow_step = any($2) and status = 'COMPLETED'`,
+    [steps.map((step) => step.workflow_run_id), [...names], INPUT],
+  );
+  for (const { run_id, source, value } of rows) {
+    const values = sources.get(run_id) ?? new Map<string, unknown>();
+    sources.set(run_id, values.set(source, value));
+  }
+  return sources;
 }
 
 async function finishRuns(client: PoolClient, runIds: string[]): Promise<void> {

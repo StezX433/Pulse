@@ -1,6 +1,12 @@
 export { findCronProblem, isTimezone, nextRun } from './cron.js';
 export { CONSUMER_GROUP, streamKey } from './queue.js';
 export {
+  findReferenceProblems,
+  INPUT,
+  referencedSources,
+  resolveReferences,
+} from './references.js';
+export {
   canTransition,
   isFinished,
   statusesBefore,
