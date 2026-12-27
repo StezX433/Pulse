@@ -219,6 +219,8 @@ func (e *Engine) execute(ctx context.Context, task store.Task, log *slog.Logger)
 		log.Warn("discarded the outcome of an outdated attempt")
 	case err != nil:
 		return err
+	case errors.Is(runErr, errCancelRequested):
+		log.Info("task cancelled")
 	case runErr != nil:
 		log.Warn("task failed", "error", runErr)
 	default:
@@ -227,8 +229,8 @@ func (e *Engine) execute(ctx context.Context, task store.Task, log *slog.Logger)
 	return nil
 }
 
-// run calls the handler, and stops it if it takes too long or the task no longer belongs to this
-// worker.
+// run calls the handler, and stops it if it takes too long, if someone cancels the task, or if the
+// task no longer belongs to this worker.
 func (e *Engine) run(ctx context.Context, task store.Task) (json.RawMessage, error) {
 	ctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)

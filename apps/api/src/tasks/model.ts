@@ -13,7 +13,7 @@ export const taskTypeSchema = z
 
 export const SUMMARY_COLUMNS = `
   id, type, priority, status, run_at, attempt, max_attempts, timeout_seconds, error, worker_id,
-  created_at, updated_at, queued_at, started_at, finished_at`;
+  created_at, updated_at, queued_at, started_at, cancel_requested_at, finished_at`;
 
 export const TASK_COLUMNS = `${SUMMARY_COLUMNS}, payload, result`;
 
@@ -32,6 +32,7 @@ export interface TaskSummaryRow {
   updated_at: Date;
   queued_at: Date | null;
   started_at: Date | null;
+  cancel_requested_at: Date | null;
   finished_at: Date | null;
 }
 
@@ -57,6 +58,7 @@ export function toTaskSummary(row: TaskSummaryRow) {
     updatedAt: row.updated_at,
     queuedAt: row.queued_at,
     startedAt: row.started_at,
+    cancelRequestedAt: row.cancel_requested_at,
     finishedAt: row.finished_at,
   };
 }

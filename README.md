@@ -110,7 +110,7 @@ curl http://localhost:3000/tasks \
 | `POST /tasks`            | Create a task. Send an `Idempotency-Key` header to make retries safe |
 | `GET /tasks`             | List tasks, filtered by `status`, `type` or `priority`               |
 | `GET /tasks/:id`         | Get a task and its history                                           |
-| `POST /tasks/:id/cancel` | Cancel a task that has not started                                   |
+| `POST /tasks/:id/cancel` | Cancel a task. One that is running stops within a few seconds        |
 | `POST /tasks/:id/replay` | Run a `DEAD_LETTER` task again, with a full set of attempts          |
 | `GET /health`            | Check that the API can reach the database. Needs no API key          |
 

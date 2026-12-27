@@ -490,6 +490,19 @@ func TestStopsTasksOnceLeaseEndsWithoutDatabase(t *testing.T) {
 	}
 }
 
+func TestCancelsRunningTask(t *testing.T) {
+	e := newEnv(t)
+	id := e.queueTask("block", `{}`)
+	e.start("w", 1, handler.Registry{"block": untilStopped})
+	e.waitFor("the task starts", func() bool { return e.outcome(id).status == "RUNNING" })
+
+	e.exec("update tasks set cancel_requested_at = now()")
+	e.waitFor("all tasks are done", e.allDone)
+	if got, want := e.outcome(id), (outcome{status: "CANCELLED", attempt: 1}); got != want {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+}
+
 func TestLowPriorityIsNotStarved(t *testing.T) {
 	e := newEnv(t)
 	var mu sync.Mutex
