@@ -11,13 +11,13 @@ export const taskTypeSchema = z
     'Use 1-100 lowercase letters, digits, dots, dashes or underscores, starting with a letter or digit',
   );
 
-const SUMMARY_COLUMNS = `
+export const SUMMARY_COLUMNS = `
   id, type, priority, status, run_at, attempt, max_attempts, timeout_seconds, error,
   created_at, updated_at, queued_at, started_at, finished_at`;
 
 export const TASK_COLUMNS = `${SUMMARY_COLUMNS}, payload, result`;
 
-interface TaskSummaryRow {
+export interface TaskSummaryRow {
   id: string;
   type: string;
   priority: TaskPriority;
@@ -39,7 +39,8 @@ export interface TaskRow extends TaskSummaryRow {
   result: unknown;
 }
 
-function toTaskSummary(row: TaskSummaryRow) {
+/** Leaves out the payload and result, which can be large. */
+export function toTaskSummary(row: TaskSummaryRow) {
   return {
     id: row.id,
     type: row.type,
