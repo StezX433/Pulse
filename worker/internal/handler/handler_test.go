@@ -29,15 +29,16 @@ func TestRun(t *testing.T) {
 	tests := []struct {
 		name, taskType, payload string
 		want, wantErr           string
+		permanent               bool
 	}{
 		{name: "echo", taskType: "echo", payload: `{"a":[1,"two"]}`, want: `{"a":[1,"two"]}`},
 		{name: "sleep", taskType: "sleep", payload: `{"seconds":0.001}`, want: `{"slept":0.001}`},
-		{name: "sleep negative", taskType: "sleep", payload: `{"seconds":-1}`, wantErr: "between 0 and 86400"},
-		{name: "sleep wrong type", taskType: "sleep", payload: `{"seconds":"1"}`, wantErr: "invalid payload"},
+		{name: "sleep negative", taskType: "sleep", payload: `{"seconds":-1}`, wantErr: "between 0 and 86400", permanent: true},
+		{name: "sleep wrong type", taskType: "sleep", payload: `{"seconds":"1"}`, wantErr: "invalid payload", permanent: true},
 		{name: "no result", taskType: "nothing", want: `null`},
 		{name: "handler error", taskType: "fail", wantErr: "card declined"},
 		{name: "panic", taskType: "panic", wantErr: "handler panicked: assignment to entry in nil map"},
-		{name: "unencodable result", taskType: "unencodable", wantErr: "encode result"},
+		{name: "unencodable result", taskType: "unencodable", wantErr: "encode result", permanent: true},
 		{name: "unknown type", taskType: "nope", wantErr: `no handler for task type "nope"`},
 	}
 	for _, tt := range tests {
@@ -46,6 +47,9 @@ func TestRun(t *testing.T) {
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("got error %v, want one containing %q", err, tt.wantErr)
+				}
+				if got := IsPermanent(err); got != tt.permanent {
+					t.Errorf("permanent: got %t, want %t", got, tt.permanent)
 				}
 				return
 			}

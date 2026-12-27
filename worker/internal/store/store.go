@@ -86,8 +86,10 @@ func (s *Store) Complete(ctx context.Context, t Task, result json.RawMessage) er
 }
 
 // Fail records why an attempt failed, and returns the task's new status. If the task may be tried
-// again, that happens after retryDelay.
-func (s *Store) Fail(ctx context.Context, t Task, reason string, retryDelay time.Duration) (status string, err error) {
+// again, that happens after retryDelay. Permanent failures are not tried again.
+func (s *Store) Fail(
+	ctx context.Context, t Task, reason string, permanent bool, retryDelay time.Duration,
+) (status string, err error) {
 	// PostgreSQL text cannot hold invalid UTF-8 or null characters.
 	reason = strings.ReplaceAll(strings.ToValidUTF8(reason, "\uFFFD"), "\x00", "\uFFFD")
 	return s.finish(ctx, t, `
@@ -97,10 +99,10 @@ func (s *Store) Fail(ctx context.Context, t Task, reason string, retryDelay time
 			run_at = case when next.status = 'RETRYING' then now() + $4 else run_at end,
 			finished_at = case when next.status = 'RETRYING' then null else now() end
 		from (
-			select id, status_after_failure(tasks, false) as status from tasks where id = $1 for update
+			select id, status_after_failure(tasks, $5) as status from tasks where id = $1 for update
 		) as next
 		where tasks.id = next.id and tasks.attempt = $2 and tasks.status = 'RUNNING'
-		returning tasks.status`, reason, retryDelay)
+		returning tasks.status`, reason, retryDelay, permanent)
 }
 
 func (s *Store) finish(ctx context.Context, t Task, query string, args ...any) (status string, err error) {

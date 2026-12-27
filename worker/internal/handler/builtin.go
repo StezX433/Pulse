@@ -21,10 +21,10 @@ func sleep(ctx context.Context, payload json.RawMessage) (any, error) {
 		Seconds float64 `json:"seconds"`
 	}
 	if err := json.Unmarshal(payload, &input); err != nil {
-		return nil, fmt.Errorf("invalid payload: %w", err)
+		return nil, Permanent(fmt.Errorf("invalid payload: %w", err))
 	}
 	if input.Seconds < 0 || input.Seconds > maxSleep.Seconds() {
-		return nil, errors.New("seconds must be between 0 and 86400")
+		return nil, Permanent(errors.New("seconds must be between 0 and 86400"))
 	}
 
 	select {
