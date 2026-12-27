@@ -22,6 +22,8 @@ const (
 	errorDelay = time.Second
 	// ioTimeout limits each call to PostgreSQL or Redis while a task is being handled.
 	ioTimeout = 10 * time.Second
+	// stopDelay is how long handlers get to return once they have been told to stop.
+	stopDelay = 5 * time.Second
 )
 
 type Engine struct {
@@ -45,6 +47,8 @@ type Config struct {
 	Concurrency int
 	// Lease is how long a task stays with a worker that has stopped responding.
 	Lease time.Duration
+	// ShutdownGrace is how long running tasks may continue after the worker is told to stop.
+	ShutdownGrace time.Duration
 	// Backoff returns how long to wait before a retry, given how many times the task has failed.
 	Backoff func(failures int) time.Duration
 }
@@ -57,7 +61,8 @@ func New(q *queue.Queue, s *store.Store, h handler.Registry, log *slog.Logger, c
 	}
 }
 
-// Run runs tasks until ctx is cancelled, then waits for the running ones to finish.
+// Run runs tasks until ctx is cancelled. The running ones then have ShutdownGrace to finish. After
+// that they are stopped, and given back so that another worker can run them.
 func (e *Engine) Run(ctx context.Context) error {
 	if err := e.store.Register(ctx, e.cfg.Concurrency); err != nil {
 		return err
@@ -73,17 +78,16 @@ func (e *Engine) Run(ctx context.Context) error {
 	heartbeat.Wait()
 	unregisterCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ioTimeout)
 	defer cancel()
-	return e.store.Unregister(unregisterCtx)
+	return errors.Join(e.queue.Close(unregisterCtx), e.store.Unregister(unregisterCtx))
 }
 
 func (e *Engine) runTasks(ctx context.Context) {
 	var running sync.WaitGroup
-	defer running.Wait()
-
 	for {
 		// Only take messages that can start right away, and leave the rest for other workers.
 		free := e.takeSlots(ctx)
 		if free == 0 {
+			e.drain(&running)
 			return
 		}
 		messages := e.read(ctx, free)
@@ -96,6 +100,33 @@ func (e *Engine) runTasks(ctx context.Context) {
 				e.process(context.WithoutCancel(ctx), message)
 			})
 		}
+	}
+}
+
+// drain waits for running tasks, and stops them if they take too long.
+func (e *Engine) drain(running *sync.WaitGroup) {
+	done := make(chan struct{})
+	go func() {
+		running.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+		return
+	case <-time.After(e.cfg.ShutdownGrace):
+	}
+
+	tasks := e.runningTasks()
+	e.log.Warn("stopping tasks that did not finish in time", "tasks", len(tasks))
+	for _, task := range tasks {
+		task.stop(errShutdown)
+	}
+	select {
+	case <-done:
+	case <-time.After(stopDelay):
+		// Their leases expire, and the scheduler then recovers them.
+		e.log.Error("some tasks ignored the request to stop")
 	}
 }
 
@@ -208,8 +239,11 @@ func (e *Engine) execute(ctx context.Context, task store.Task, log *slog.Logger)
 			runErr = handler.Permanent(err)
 		}
 	}
-	if runErr != nil {
-		var status string
+	var status string
+	if errors.Is(runErr, errShutdown) {
+		status, err = e.store.Release(ctx, task, runErr.Error())
+		log = log.With("status", status)
+	} else if runErr != nil {
 		status, err = e.store.Fail(ctx, task, runErr.Error(), handler.IsPermanent(runErr), e.cfg.Backoff(task.Tries))
 		log = log.With("status", status)
 	}

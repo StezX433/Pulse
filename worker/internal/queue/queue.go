@@ -169,3 +169,20 @@ func (q *Queue) Ack(ctx context.Context, m Message) error {
 	}
 	return nil
 }
+
+// Close removes this worker from the consumer groups. If it still has messages, it stays, so that
+// other workers can find and take them over.
+func (q *Queue) Close(ctx context.Context) error {
+	for _, stream := range streams {
+		pending, err := q.rdb.XPendingExt(ctx, &redis.XPendingExtArgs{
+			Stream: stream, Group: group, Consumer: q.consumer, Start: "-", End: "+", Count: 1,
+		}).Result()
+		if err == nil && len(pending) == 0 {
+			err = q.rdb.XGroupDelConsumer(ctx, stream, group, q.consumer).Err()
+		}
+		if err != nil {
+			return fmt.Errorf("leave consumer group on %s: %w", stream, err)
+		}
+	}
+	return nil
+}

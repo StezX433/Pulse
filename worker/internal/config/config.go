@@ -16,8 +16,10 @@ type Config struct {
 	// Concurrency is how many tasks run at the same time.
 	Concurrency int
 	// Lease is how long a task stays with a worker that has stopped responding.
-	Lease    time.Duration
-	LogLevel slog.Level
+	Lease time.Duration
+	// ShutdownGrace is how long running tasks may continue after the worker is told to stop.
+	ShutdownGrace time.Duration
+	LogLevel      slog.Level
 }
 
 // Load reports every invalid setting at once.
@@ -46,6 +48,7 @@ func Load() (Config, error) {
 	}
 	cfg.Concurrency = number("WORKER_CONCURRENCY", 10, 1, 1000)
 	cfg.Lease = time.Duration(number("WORKER_LEASE_SECONDS", 30, 1, 3600)) * time.Second
+	cfg.ShutdownGrace = time.Duration(number("WORKER_SHUTDOWN_SECONDS", 30, 0, 3600)) * time.Second
 	if level := os.Getenv("LOG_LEVEL"); level != "" {
 		if err := cfg.LogLevel.UnmarshalText([]byte(level)); err != nil {
 			errs = append(errs, fmt.Errorf("LOG_LEVEL: %w", err))

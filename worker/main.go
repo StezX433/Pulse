@@ -68,9 +68,10 @@ func run() error {
 	log = log.With("worker", name)
 	log.Info("worker started", "concurrency", cfg.Concurrency)
 	err = engine.New(tasks, store.New(db, name), handler.Builtin(), log, engine.Config{
-		Concurrency: cfg.Concurrency,
-		Lease:       cfg.Lease,
-		Backoff:     engine.Backoff,
+		Concurrency:   cfg.Concurrency,
+		Lease:         cfg.Lease,
+		ShutdownGrace: cfg.ShutdownGrace,
+		Backoff:       engine.Backoff,
 	}).Run(ctx)
 	if err != nil {
 		return err
