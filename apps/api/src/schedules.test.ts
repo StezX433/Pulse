@@ -45,6 +45,8 @@ describe('POST /schedules', () => {
       ...report,
       task: { ...report.task, maxAttempts: 3, timeoutSeconds: 300 },
       lastRunAt: null,
+      pausedAt: null,
+      missedRuns: 'run_once',
     });
     // 9:00 in India is 3:30 UTC.
     expect(body.nextRunAt).toMatch(/T03:30:00.000Z$/);
@@ -58,6 +60,7 @@ describe('POST /schedules', () => {
     ['cron', { cron: '61 * * * *' }],
     ['cron', { cron: '* * * * * *' }],
     ['timezone', { timezone: 'Mars/Base' }],
+    ['missedRuns', { missedRuns: 'run_all' }],
     ['name', { name: '  ' }],
     ['name', { name: 'a\u0000b' }],
     ['task.type', { task: {} }],
@@ -131,6 +134,29 @@ describe('PATCH /schedules/:id', () => {
     expect((await change(before.id, { name: 'Taken', cron: '0 1 * * *' })).status).toBe(409);
     expect((await get(before.id)).body).toEqual(before);
   });
+});
+
+test('the missed-run policy can be changed', async () => {
+  const { id } = (await create({ ...report, missedRuns: 'skip' })).body;
+  expect((await change(id, { name: 'Renamed' })).body.missedRuns).toBe('skip');
+  expect((await change(id, { missedRuns: 'run_once' })).body.missedRuns).toBe('run_once');
+});
+
+test('a schedule can be paused, and resumes from its next run', async () => {
+  const { body: before } = await create(report);
+  const post = (action: string) =>
+    api.call<Schedule>({ method: 'POST', url: `/schedules/${before.id}/${action}` });
+
+  const paused = await post('pause');
+  expect(paused.body.pausedAt).not.toBeNull();
+  expect(paused.body.nextRunAt).toBeNull();
+  expect((await post('pause')).body.pausedAt).toBe(paused.body.pausedAt);
+
+  // A run comes and goes during the pause.
+  await pool.query("update schedules set next_run_at = now() - interval '2 days'");
+  const resumed = await post('resume');
+  expect(resumed.body).toMatchObject({ pausedAt: null, nextRunAt: before.nextRunAt });
+  expect((await post('resume')).body).toEqual(resumed.body);
 });
 
 test('DELETE /schedules/:id keeps the tasks it created', async () => {

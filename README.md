@@ -117,6 +117,7 @@ curl http://localhost:3000/tasks \
 | `GET /schedules/:id`     | Get a schedule                                                       |
 | `PATCH /schedules/:id`   | Change a schedule. `task` is replaced as a whole                     |
 | `DELETE /schedules/:id`  | Delete a schedule, but keep the tasks it created                     |
+| `POST /schedules/:id/pause`, `/resume` | Stop and restart a schedule. Runs during a pause are not made up for |
 | `GET /health`            | Check that the API can reach the database. Needs no API key          |
 
 ### Task types
