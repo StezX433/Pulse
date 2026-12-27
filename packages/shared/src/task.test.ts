@@ -31,7 +31,8 @@ test.each<[TaskStatus, TaskStatus]>([
 test('only a replay changes a finished status', () => {
   for (const from of TASK_STATUSES.filter(isFinished)) {
     const next = TASK_STATUSES.filter((to) => canTransition(from, to));
-    expect(next, from).toEqual(from === 'DEAD_LETTER' ? ['PENDING'] : []);
+    const afterReplay = { DEAD_LETTER: ['PENDING'], SKIPPED: ['BLOCKED'] };
+    expect(next, from).toEqual(afterReplay[from as keyof typeof afterReplay] ?? []);
   }
 });
 

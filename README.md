@@ -62,6 +62,7 @@ stateDiagram-v2
     RETRYING --> QUEUED
     RETRYING --> CANCELLED
     DEAD_LETTER --> PENDING: replayed
+    SKIPPED --> BLOCKED: earlier step replayed
 ```
 
 ## Technology

@@ -27,7 +27,7 @@ const TRANSITIONS: Record<TaskStatus, readonly TaskStatus[]> = {
   COMPLETED: [],
   DEAD_LETTER: ['PENDING'],
   CANCELLED: [],
-  SKIPPED: [],
+  SKIPPED: ['BLOCKED'],
 };
 
 export function canTransition(from: TaskStatus, to: TaskStatus): boolean {
