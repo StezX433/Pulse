@@ -3,8 +3,10 @@ import type { Pool } from '@pulse/db';
 import Fastify, { type FastifyInstance, type FastifyServerOptions } from 'fastify';
 import { requireApiKey } from './auth/require-api-key.js';
 import { handleError } from './errors.js';
+import type { Registry } from '@pulse/metrics';
 import type { Changes } from './live/changes.js';
 import { liveRoute } from './live/route.js';
+import { addMetrics } from './metrics.js';
 import { scheduleRoutes } from './schedules/routes.js';
 import { statsRoutes } from './stats/routes.js';
 import { taskRoutes } from './tasks/routes.js';
@@ -17,8 +19,12 @@ interface AppOptions {
   logger?: FastifyServerOptions['logger'];
 }
 
-export function buildApp({ pool, changes, logger = false }: AppOptions): FastifyInstance {
+export function buildApp({ pool, changes, logger = false }: AppOptions): {
+  app: FastifyInstance;
+  metrics: Registry;
+} {
   const app = Fastify({ logger });
+  const metrics = addMetrics(app);
 
   app.setErrorHandler(handleError);
   app.setNotFoundHandler((_request, reply) =>
@@ -56,5 +62,5 @@ export function buildApp({ pool, changes, logger = false }: AppOptions): Fastify
     done();
   });
 
-  return app;
+  return { app, metrics };
 }

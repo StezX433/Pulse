@@ -6,6 +6,7 @@
   "type": "module",
   "dependencies": {
     "@pulse/db": "*",
+    "@pulse/metrics": "*",
     "@pulse/shared": "*",
     "pino": "^10.0.0",
     "redis": "^6.4.0",

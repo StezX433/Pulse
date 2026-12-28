@@ -19,7 +19,7 @@ export async function startTestApi() {
   });
   // Stands in for Redis.
   const emitter = new EventEmitter();
-  const app = buildApp({
+  const { app, metrics } = buildApp({
     pool,
     changes: {
       announce: () => void emitter.emit('change'),
@@ -47,5 +47,5 @@ export async function startTestApi() {
     await db.drop();
   }
 
-  return { app, pool, apiKey, call, stop };
+  return { app, metrics, pool, apiKey, call, stop };
 }
