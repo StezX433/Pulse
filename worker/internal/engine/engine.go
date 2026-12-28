@@ -64,7 +64,7 @@ func New(q *queue.Queue, s *store.Store, h handler.Registry, log *slog.Logger, c
 // Run runs tasks until ctx is cancelled. The running ones then have ShutdownGrace to finish. After
 // that they are stopped, and given back so that another worker can run them.
 func (e *Engine) Run(ctx context.Context) error {
-	if err := e.store.Register(ctx, e.cfg.Concurrency); err != nil {
+	if err := e.store.Register(ctx, e.cfg.Concurrency, e.cfg.Lease); err != nil {
 		return err
 	}
 	// Both keep going during shutdown, while tasks are still running.
