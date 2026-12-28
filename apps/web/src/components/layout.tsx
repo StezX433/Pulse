@@ -1,5 +1,8 @@
+import type { CurrentTasks } from '@pulse/api/types';
 import { NavLink, Outlet } from 'react-router';
+import { useGet } from '../api/hooks.js';
 import { useLiveUpdates } from '../api/live.js';
+import { formatCount } from '../format.js';
 import { Logo } from './logo.js';
 
 const LINKS = [
@@ -12,6 +15,7 @@ const LINKS = [
 
 export function Layout({ onSignOut }: { onSignOut: () => void }) {
   const isLive = useLiveUpdates();
+  const failed = useGet<CurrentTasks>('/stats/current').data?.DEAD_LETTER ?? 0;
   return (
     <>
       <header className="top-bar">
@@ -22,6 +26,9 @@ export function Layout({ onSignOut }: { onSignOut: () => void }) {
               {label}
             </NavLink>
           ))}
+          <NavLink to="/dead-letter">
+            Dead letter {failed > 0 && <span className="count">{formatCount(failed)}</span>}
+          </NavLink>
         </nav>
         <span className={isLive ? 'connection live' : 'connection'} role="status">
           {isLive ? 'Live' : 'Connecting…'}

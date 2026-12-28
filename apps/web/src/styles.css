@@ -214,6 +214,16 @@ button.quiet {
   color: var(--text);
 }
 
+.top-bar .count {
+  padding: 0 7px;
+  border-radius: 10px;
+  background: var(--critical);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+}
+
 .connection {
   color: var(--text-muted);
   font-size: 13px;
@@ -523,12 +533,20 @@ tbody tr:last-child td {
 }
 
 .card.table {
+  /* Keeps hidden labels inside, so that they do not widen the page. */
+  position: relative;
   overflow-x: auto;
   padding: 4px;
 }
 
 .card.table tbody tr:hover {
   background: var(--hover);
+}
+
+.long-text {
+  min-width: 240px;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .empty {

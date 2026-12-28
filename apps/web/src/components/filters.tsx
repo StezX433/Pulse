@@ -1,3 +1,4 @@
+import { useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router';
 
 /** Reads and changes filters that are kept in the URL. Changing one goes back to the first page. */
@@ -39,5 +40,39 @@ export function SelectFilter({ label, name, options }: SelectFilterProps) {
         ))}
       </select>
     </label>
+  );
+}
+
+/** Filters by exact task type. Applied on Enter, or when leaving the field. */
+export function TypeFilter() {
+  const current = useFilters().get('type');
+  // Starts again if the filter changes in another way, such as with the back button.
+  return <TypeField key={current} />;
+}
+
+function TypeField() {
+  const filters = useFilters();
+  const [type, setType] = useState(filters.get('type'));
+  const apply = () => {
+    if (type !== filters.get('type')) filters.set('type', type);
+  };
+  return (
+    <form
+      onSubmit={(event: FormEvent) => {
+        event.preventDefault();
+        apply();
+      }}
+    >
+      <label>
+        Type
+        <input
+          type="search"
+          placeholder="such as echo"
+          value={type}
+          onChange={(event) => setType(event.target.value.trim())}
+          onBlur={apply}
+        />
+      </label>
+    </form>
   );
 }
