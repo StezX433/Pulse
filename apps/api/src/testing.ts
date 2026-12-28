@@ -1,6 +1,7 @@
 import { createPool, type Pool } from '@pulse/db';
 import { createTestDatabase } from '@pulse/db/testing';
 import type { InjectOptions } from 'fastify';
+import { EventEmitter } from 'node:events';
 import { buildApp } from './app.js';
 import { createApiKey } from './auth/keys.js';
 
@@ -16,7 +17,16 @@ export async function startTestApi() {
   const pool: Pool = createPool(db.url, (error) => {
     throw error;
   });
-  const app = buildApp({ pool });
+  // Stands in for Redis.
+  const emitter = new EventEmitter();
+  const app = buildApp({
+    pool,
+    changes: {
+      announce: () => void emitter.emit('change'),
+      listen: (listener) => void emitter.on('change', listener),
+      close: () => undefined,
+    },
+  });
   const { key: apiKey } = await createApiKey(pool, 'test');
 
   /** Sends a request with a valid API key. */

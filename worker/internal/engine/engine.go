@@ -64,10 +64,17 @@ func New(q *queue.Queue, s *store.Store, h handler.Registry, log *slog.Logger, c
 // Run runs tasks until ctx is cancelled. The running ones then have ShutdownGrace to finish. After
 // that they are stopped, and given back so that another worker can run them.
 func (e *Engine) Run(ctx context.Context) error {
-	if err := e.store.Register(ctx, e.cfg.Concurrency); err != nil {
+	if err := e.store.Register(ctx, e.cfg.Concurrency, e.cfg.Lease); err != nil {
 		return err
 	}
-	// Keeps going during shutdown, while tasks are still running.
+	// Both keep going during shutdown, while tasks are still running.
+	announceCtx, stopAnnouncements := context.WithCancel(context.WithoutCancel(ctx))
+	var announcements sync.WaitGroup
+	announcements.Go(func() { e.queue.SendAnnouncements(announceCtx) })
+	defer announcements.Wait()
+	defer stopAnnouncements()
+	e.queue.AnnounceChange()
+
 	heartbeatCtx, stopHeartbeat := context.WithCancel(context.WithoutCancel(ctx))
 	var heartbeat sync.WaitGroup
 	heartbeat.Go(func() { e.heartbeat(heartbeatCtx) })
@@ -78,7 +85,9 @@ func (e *Engine) Run(ctx context.Context) error {
 	heartbeat.Wait()
 	unregisterCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ioTimeout)
 	defer cancel()
-	return errors.Join(e.queue.Close(unregisterCtx), e.store.Unregister(unregisterCtx))
+	err := errors.Join(e.queue.Close(unregisterCtx), e.store.Unregister(unregisterCtx))
+	e.queue.AnnounceChange()
+	return err
 }
 
 func (e *Engine) runTasks(ctx context.Context) {
@@ -205,10 +214,12 @@ func (e *Engine) process(ctx context.Context, m queue.Message) {
 		log.Error("could not claim task", "error", err)
 		return
 	default:
+		e.queue.AnnounceChange()
 		if err := e.execute(ctx, task, log); err != nil {
 			log.Error("could not save the outcome", "error", err)
 			return
 		}
+		e.queue.AnnounceChange()
 	}
 
 	ackCtx, cancel := context.WithTimeout(ctx, ioTimeout)

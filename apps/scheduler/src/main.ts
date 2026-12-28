@@ -4,7 +4,7 @@ import { advanceWorkflows } from './advance.js';
 import { loadConfig } from './config.js';
 import { dispatchDueTasks } from './dispatch.js';
 import { recoverAbandonedTasks } from './recover.js';
-import { createRedis } from './redis.js';
+import { announceChange, createRedis } from './redis.js';
 import { repeat } from './repeat.js';
 import { resendLostTasks } from './resend.js';
 import { runDueSchedules } from './schedules.js';
@@ -39,9 +39,10 @@ await Promise.all([
   repeat(
     async () => {
       // First, so that steps which become ready are queued right away.
-      await advanceWorkflows(pool);
+      const advanced = await advanceWorkflows(pool);
       const count = await dispatchDueTasks(pool, redis);
       if (count > 0) log.info({ count }, 'queued due tasks');
+      if (advanced + count > 0) await announceChange(redis);
     },
     {
       intervalMs: config.DISPATCH_INTERVAL_MS,
@@ -52,7 +53,9 @@ await Promise.all([
   repeat(
     async () => {
       const count = await runDueSchedules(pool);
-      if (count > 0) log.info({ count }, 'ran due schedules');
+      if (count === 0) return;
+      log.info({ count }, 'ran due schedules');
+      await announceChange(redis);
     },
     {
       intervalMs: SCHEDULE_INTERVAL_MS,
@@ -63,7 +66,9 @@ await Promise.all([
   repeat(
     async () => {
       const count = await recoverAbandonedTasks(pool);
-      if (count > 0) log.warn({ count }, 'recovered tasks from workers that stopped responding');
+      if (count === 0) return;
+      log.warn({ count }, 'recovered tasks from workers that stopped responding');
+      await announceChange(redis);
     },
     {
       intervalMs: RECOVER_INTERVAL_MS,
