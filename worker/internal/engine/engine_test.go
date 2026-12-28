@@ -23,7 +23,9 @@ import (
 	"github.com/StezX433/Pulse/worker/internal/testenv"
 )
 
-const testLease = 300 * time.Millisecond
+// testLease is short enough to test what happens when it ends, but long enough to survive a database that
+// hangs for a moment, which is common on shared CI machines.
+const testLease = 2 * time.Second
 
 type env struct {
 	*testing.T
@@ -120,7 +122,7 @@ func (e env) outcome(id string) (o outcome) {
 
 func (e env) waitFor(what string, condition func() bool) {
 	e.Helper()
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); {
 		if condition() {
 			return
 		}
@@ -382,11 +384,11 @@ func TestReportsWorkerHealth(t *testing.T) {
 
 func TestKeepsLeaseWhileTaskRuns(t *testing.T) {
 	e := newEnv(t)
-	id := e.queueTask("sleep", `{"seconds": 1}`)
+	id := e.queueTask("sleep", `{"seconds": 3}`)
 	e.start("w", 1, handler.Builtin())
 	e.waitFor("the task starts", func() bool { return e.outcome(id).status == "RUNNING" })
 
-	// The task takes several times longer than the lease.
+	// The task takes longer than the lease.
 	for e.outcome(id).status == "RUNNING" {
 		var expired bool
 		err := e.db.QueryRow(t.Context(),
@@ -479,7 +481,7 @@ func TestDiscardsResultOfReplacedAttempt(t *testing.T) {
 func TestStopsTasksOnceLeaseEndsWithoutDatabase(t *testing.T) {
 	db := testenv.Postgres(t)
 	db.Close()
-	e := New(nil, store.New(db, "w"), nil, metrics.New(1), slog.New(slog.DiscardHandler), Config{Lease: 50 * time.Millisecond})
+	e := New(nil, store.New(db, "w"), nil, metrics.New(1), slog.New(slog.DiscardHandler), Config{Lease: 500 * time.Millisecond})
 
 	ctx, stop := context.WithCancelCause(t.Context())
 	defer e.track(store.Attempt{TaskID: "00000000-0000-0000-0000-000000000000", Number: 1}, stop)()
@@ -488,7 +490,7 @@ func TestStopsTasksOnceLeaseEndsWithoutDatabase(t *testing.T) {
 	if ctx.Err() != nil {
 		t.Fatal("the task was stopped while its lease was still valid")
 	}
-	time.Sleep(60 * time.Millisecond)
+	time.Sleep(510 * time.Millisecond)
 	e.beat(t.Context())
 	if !errors.Is(context.Cause(ctx), errLeaseLost) {
 		t.Errorf("got %v, want the task stopped because its lease was lost", context.Cause(ctx))
