@@ -526,3 +526,88 @@ td code {
   justify-content: end;
   gap: 8px;
 }
+
+/* Details of one item */
+
+.title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+
+.title h1 {
+  overflow-wrap: anywhere;
+}
+
+.action {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 16px;
+}
+
+.facts dt {
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.facts dd {
+  overflow-wrap: anywhere;
+}
+
+.columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr));
+  align-items: start;
+  gap: 20px;
+}
+
+.card > h2 {
+  margin-bottom: 12px;
+}
+
+.tile > h2 {
+  margin-bottom: 0;
+}
+
+.card pre {
+  max-height: 400px;
+  overflow: auto;
+}
+
+.notice {
+  overflow-wrap: anywhere;
+}
+
+.timeline li {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  padding-bottom: 14px;
+}
+
+.timeline li:last-child {
+  padding-bottom: 0;
+}
+
+.timeline li:not(:last-child)::before {
+  content: '';
+  position: absolute;
+  top: 21px;
+  bottom: 1px;
+  left: 6.5px;
+  border-left: 1px solid var(--axis);
+}
+
+.timeline p {
+  flex-basis: 100%;
+  padding-left: 20px;
+  overflow-wrap: anywhere;
+}
