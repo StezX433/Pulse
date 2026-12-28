@@ -1,5 +1,6 @@
 import { createPool } from '@pulse/db';
 import { serveMetrics } from '@pulse/metrics';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { pino } from 'pino';
 import { advanceWorkflows } from './advance.js';
 import { loadConfig } from './config.js';
@@ -11,6 +12,7 @@ import { repeat } from './repeat.js';
 import { resendLostTasks } from './resend.js';
 import { runDueSchedules } from './schedules.js';
 
+const REDIS_WAIT_MS = 5_000;
 const SCHEDULE_INTERVAL_MS = 1_000;
 const RECOVER_INTERVAL_MS = 2_000;
 const RESEND_INTERVAL_MS = 10_000;
@@ -42,8 +44,10 @@ const metricsServer =
         port: config.METRICS_PORT,
       });
 
-// Reconnects by itself. Until it succeeds, commands fail and the jobs below try again.
-redis.connect().catch(() => undefined);
+// Reconnects by itself. While Redis is down, jobs that need it fail and try again, but the others must
+// run, so this does not wait for long.
+const connected = redis.connect().catch(() => undefined);
+await Promise.race([connected, sleep(REDIS_WAIT_MS, undefined, { ref: false })]);
 log.info('scheduler started');
 
 /** Runs a job again and again until the scheduler stops. */
