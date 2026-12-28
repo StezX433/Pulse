@@ -145,6 +145,7 @@ curl http://localhost:3000/tasks \
 | ------- | ----------------------------------------------------------------------- |
 | `echo`  | Returns its payload                                                     |
 | `sleep` | Waits for the number of seconds in the payload, such as `{"seconds": 5}` |
+| `http`  | Sends an HTTP request, such as `{"url": "https://api.example.com/reports", "method": "POST", "body": {"id": 1}, "headers": {}}`. The host must be listed in `HTTP_ALLOWED_HOSTS`. Server errors are retried, but not requests that the server refuses |
 
 Add your own in [`worker/internal/handler`](worker/internal/handler/builtin.go).
 
