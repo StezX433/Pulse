@@ -19,7 +19,7 @@ export type TaskStatus = (typeof TASK_STATUSES)[number];
 
 /** Allowed status changes. Keep in sync with the diagram in the README. */
 const TRANSITIONS: Record<TaskStatus, readonly TaskStatus[]> = {
-  BLOCKED: ['PENDING', 'SKIPPED', 'CANCELLED'],
+  BLOCKED: ['PENDING', 'SKIPPED', 'DEAD_LETTER', 'CANCELLED'],
   PENDING: ['QUEUED', 'CANCELLED'],
   QUEUED: ['RUNNING', 'CANCELLED'],
   RUNNING: ['COMPLETED', 'RETRYING', 'DEAD_LETTER', 'CANCELLED'],
@@ -27,7 +27,7 @@ const TRANSITIONS: Record<TaskStatus, readonly TaskStatus[]> = {
   COMPLETED: [],
   DEAD_LETTER: ['PENDING'],
   CANCELLED: [],
-  SKIPPED: [],
+  SKIPPED: ['BLOCKED'],
 };
 
 export function canTransition(from: TaskStatus, to: TaskStatus): boolean {
