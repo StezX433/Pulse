@@ -1,5 +1,6 @@
 import { createPool } from '@pulse/db';
 import { pino } from 'pino';
+import { advanceWorkflows } from './advance.js';
 import { loadConfig } from './config.js';
 import { dispatchDueTasks } from './dispatch.js';
 import { recoverAbandonedTasks } from './recover.js';
@@ -37,6 +38,8 @@ log.info('scheduler started');
 await Promise.all([
   repeat(
     async () => {
+      // First, so that steps which become ready are queued right away.
+      await advanceWorkflows(pool);
       const count = await dispatchDueTasks(pool, redis);
       if (count > 0) log.info({ count }, 'queued due tasks');
     },

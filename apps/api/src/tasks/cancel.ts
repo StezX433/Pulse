@@ -4,6 +4,12 @@ import type { FastifyInstance } from 'fastify';
 import { HttpError } from '../errors.js';
 import { TASK_COLUMNS, taskIdSchema, taskNotFound, toTask, type TaskRow } from './model.js';
 
+/** SQL that cancels a task, or asks its worker to stop it if it is running. */
+export const CANCEL_TASK = `
+  status = case when status = 'RUNNING' then status else 'CANCELLED' end,
+  finished_at = case when status = 'RUNNING' then null else now() end,
+  cancel_requested_at = coalesce(cancel_requested_at, now())`;
+
 /**
  * Cancels a task. If it is already running, its worker is asked to stop it. That takes a few seconds,
  * so the response is 202 and still shows the task as running. A task that finishes first is saved as
@@ -15,10 +21,7 @@ export function cancelTaskRoute(app: FastifyInstance, pool: Pool) {
 
     // Checking the status in the update means a worker cannot start the task in between.
     const updated = await pool.query<TaskRow>(
-      `update tasks set
-         status = case when status = 'RUNNING' then status else 'CANCELLED' end,
-         finished_at = case when status = 'RUNNING' then null else now() end,
-         cancel_requested_at = coalesce(cancel_requested_at, now())
+      `update tasks set ${CANCEL_TASK}
        where id = $1 and status = any($2)
        returning ${TASK_COLUMNS}`,
       [id, statusesBefore('CANCELLED')],

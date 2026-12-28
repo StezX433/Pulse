@@ -49,6 +49,7 @@ stateDiagram-v2
     [*] --> BLOCKED: has dependencies
     BLOCKED --> PENDING: dependencies completed
     BLOCKED --> SKIPPED: dependency failed
+    BLOCKED --> DEAD_LETTER: needs a value that does not exist
     BLOCKED --> CANCELLED
     PENDING --> QUEUED
     PENDING --> CANCELLED
@@ -61,6 +62,7 @@ stateDiagram-v2
     RETRYING --> QUEUED
     RETRYING --> CANCELLED
     DEAD_LETTER --> PENDING: replayed
+    SKIPPED --> BLOCKED: earlier step replayed
 ```
 
 ## Technology
@@ -118,6 +120,15 @@ curl http://localhost:3000/tasks \
 | `PATCH /schedules/:id`   | Change a schedule. `task` is replaced as a whole                     |
 | `DELETE /schedules/:id`  | Delete a schedule, but keep the tasks it created                     |
 | `POST /schedules/:id/pause`, `/resume` | Stop and restart a schedule. Runs during a pause are not made up for |
+| `POST /workflows`        | Create a workflow: steps that wait for each other                    |
+| `GET /workflows`         | List workflows                                                       |
+| `GET /workflows/:id`     | Get a workflow                                                       |
+| `PUT /workflows/:id`     | Replace a workflow. Runs that already started are not affected       |
+| `DELETE /workflows/:id`  | Delete a workflow, but keep its runs                                 |
+| `POST /workflows/:id/runs` | Start a workflow, with an optional `input`                         |
+| `GET /runs`              | List runs, filtered by `workflowId` or `status`                      |
+| `POST /runs/:id/cancel`  | Cancel a run and every step that has not finished                    |
+| `GET /runs/:id`          | Get a run and the state of its steps                                 |
 | `GET /health`            | Check that the API can reach the database. Needs no API key          |
 
 ### Task types
@@ -130,6 +141,8 @@ curl http://localhost:3000/tasks \
 Add your own in [`worker/internal/handler`](worker/internal/handler/builtin.go).
 
 [Schedules](docs/schedules.md) explains cron expressions, time zones and missed runs.
+
+[Workflows](docs/workflows.md) explains how to chain tasks and pass results between them.
 
 Handlers can run more than once for the same task, so they must be safe to repeat. See
 [Reliability](docs/reliability.md) for what Pulse guarantees and how it recovers from failures.
