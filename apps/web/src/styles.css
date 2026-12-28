@@ -1,0 +1,248 @@
+:root {
+  color-scheme: light;
+  --page: #f9f9f9;
+  --surface: #ffffff;
+  --hover: #f3f3f3;
+  --text: #191919;
+  --text-muted: #666666;
+  --line: #e7e7e7;
+  --axis: #c2c2c2;
+  --accent: #257de0;
+  --link: #1b64be;
+
+  /* The meaning of a status. Always shown together with an icon or a label. */
+  --good: #0aac23;
+  --warning: #fbb315;
+  --critical: #dc3c3d;
+  --error-text: #b3282a;
+
+  /* Chart series. */
+  --series-1: #257de0;
+  --series-2: #f47230;
+
+  font:
+    14px/1.5 system-ui,
+    -apple-system,
+    'Segoe UI',
+    sans-serif;
+  color: var(--text);
+  background: var(--page);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #0b0b0b;
+    --surface: #191919;
+    --hover: #232323;
+    --text: #efefef;
+    --text-muted: #9c9c9c;
+    --line: #303030;
+    --axis: #474747;
+    --accent: #338ced;
+    --link: #6aabf1;
+    --error-text: #f08a8a;
+    --series-1: #338ced;
+    --series-2: #e76624;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body,
+h1,
+h2,
+h3,
+p,
+dl,
+dd,
+ol,
+ul,
+figure,
+pre {
+  margin: 0;
+  padding: 0;
+}
+
+ol,
+ul {
+  list-style: none;
+}
+
+h1 {
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+h2 {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+a {
+  color: var(--link);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+code,
+pre {
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 13px;
+}
+
+/* Controls */
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--axis);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+button {
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+button:hover {
+  background: var(--hover);
+}
+
+button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+button.primary {
+  color: #ffffff;
+  border-color: #1b64be;
+  background: #1b64be;
+}
+
+button.quiet {
+  border-color: transparent;
+  background: none;
+  color: var(--text-muted);
+}
+
+.error {
+  color: var(--error-text);
+}
+
+.hint {
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.card {
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+/* Layout */
+
+.logo {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.logo svg {
+  width: 20px;
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.top-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 24px;
+  padding: 0 24px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.top-bar nav {
+  display: flex;
+  flex: 1;
+  gap: 20px;
+  overflow-x: auto;
+}
+
+.top-bar nav a {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 52px;
+  border-bottom: 2px solid transparent;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.top-bar nav a:hover {
+  color: var(--text);
+  text-decoration: none;
+}
+
+.top-bar nav a.active {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.page {
+  display: grid;
+  /* Lets wide tables scroll instead of stretching the page. */
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 24px;
+}
+
+.sign-in {
+  display: grid;
+  place-content: center;
+  min-height: 100vh;
+  padding: 16px;
+}
+
+.sign-in form {
+  display: grid;
+  gap: 12px;
+  width: min(360px, calc(100vw - 32px));
+  padding: 24px;
+}
+
+.sign-in label {
+  margin-top: 8px;
+  font-weight: 600;
+}
+
+.sign-in input {
+  height: 36px;
+}

@@ -1,0 +1,20 @@
+import { Route, Routes } from 'react-router';
+import { Layout } from './components/layout.js';
+import { NotFoundPage } from './pages/not-found.js';
+import { OverviewPage } from './pages/overview.js';
+import { Session } from './session.js';
+
+export function App() {
+  return (
+    <Session>
+      {(signOut) => (
+        <Routes>
+          <Route element={<Layout onSignOut={signOut} />}>
+            <Route index element={<OverviewPage />} />
+            <Route path="*" element={<NotFoundPage />} />
+          </Route>
+        </Routes>
+      )}
+    </Session>
+  );
+}
