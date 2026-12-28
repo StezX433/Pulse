@@ -1,0 +1,51 @@
+# Run with: npm run test:alerts
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  - name: nothing is wrong
+    interval: 1m
+    input_series:
+      - { series: 'up{job="api", instance="a"}', values: '1x30' }
+      - { series: 'up{job="scheduler", instance="a"}', values: '1x30' }
+      # One of two schedulers can be down without a problem.
+      - { series: 'up{job="scheduler", instance="b"}', values: '0x30' }
+      - { series: 'pulse_workers_online', values: '3x30' }
+      - { series: 'pulse_queue_oldest_task_seconds', values: '2x30' }
+      - { series: 'pulse_task_run_seconds_count{status="COMPLETED"}', values: '0+100x30' }
+      - { series: 'pulse_task_run_seconds_count{status="DEAD_LETTER"}', values: '0+1x30' }
+      - { series: 'pulse_scheduler_job_errors_total{name="dispatch"}', values: '0x30' }
+      - { series: 'pulse_http_request_duration_seconds_count{status="200"}', values: '0+100x30' }
+    promql_expr_test:
+      - { expr: 'count(ALERTS) or vector(0)', eval_time: 30m, exp_samples: [{ value: 0 }] }
+
+  - name: everything is wrong
+    interval: 1m
+    input_series:
+      - { series: 'up{job="api", instance="a"}', values: '0x30' }
+      - { series: 'pulse_workers_online', values: '0x30' }
+      - { series: 'pulse_queue_oldest_task_seconds', values: '0+60x30' }
+      - { series: 'pulse_task_run_seconds_count{status="COMPLETED"}', values: '0+90x30' }
+      - { series: 'pulse_task_run_seconds_count{status="DEAD_LETTER"}', values: '0+10x30' }
+      - { series: 'pulse_scheduler_job_errors_total{name="dispatch"}', values: '0+12x30' }
+      - { series: 'pulse_http_request_duration_seconds_count{status="200"}', values: '0+90x30' }
+      - { series: 'pulse_http_request_duration_seconds_count{status="503"}', values: '0+10x30' }
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 30m
+        exp_samples:
+          - { labels: '{alertname="PulseApiDown"}', value: 1 }
+          - { labels: '{alertname="PulseSchedulerDown"}', value: 1 }
+          - { labels: '{alertname="PulseNoWorkers"}', value: 1 }
+          - { labels: '{alertname="PulseQueueSlow"}', value: 1 }
+          - { labels: '{alertname="PulseTasksFailing"}', value: 1 }
+          - { labels: '{alertname="PulseSchedulerJobFailing"}', value: 1 }
+          - { labels: '{alertname="PulseApiErrors"}', value: 1 }
+    alert_rule_test:
+      - alertname: PulseTasksFailing
+        eval_time: 30m
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations: { summary: 10% of tasks end in the dead-letter list. }
