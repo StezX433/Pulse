@@ -102,7 +102,15 @@ jobs:
           cache-dependency-path: worker/go.sum
       - run: test -z "$(gofmt -l . | tee /dev/stderr)"
       - run: go vet ./...
-      - run: go test -race ./...
+      - run: go test -race ./... 2>&1 | tee "$RUNNER_TEMP/test.log"
+        shell: bash # Fails if any command in the pipe does.
+      - name: Show what failed on the pull request
+        if: failure()
+        run: |
+          [ -f "$RUNNER_TEMP/test.log" ] || exit 0
+          failures=$(grep -E -A 5 -e '--- FAIL|DATA RACE|^panic:' "$RUNNER_TEMP/test.log" | head -40)
+          echo "::error title=Go tests::${failures//$'\n'/%0A}"
+        shell: bash
 
   e2e:
     name: End to end
@@ -143,3 +151,26 @@ jobs:
           cache-dependency-path: worker/go.sum
       - run: npm ci
       - run: npm run test:e2e
+
+  docker:
+    name: Full stack in Docker
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - run: npm run test:alerts
+      - run: docker compose --profile full up --build --wait --wait-timeout 180
+      - name: Run 1,000 tasks
+        run: |
+          key=$(docker compose exec -T api node apps/api/dist/auth/cli.js create ci | grep -o 'pulse_.*')
+          echo "::add-mask::$key"
+          PULSE_API_KEY=$key node scripts/load-test.js --tasks 1000
+      - name: Check that the dashboard and Grafana are served
+        run: |
+          curl -fsS --retry 10 --retry-connrefused http://localhost:8080/ | grep '<title>Pulse'
+          curl -fsS --retry 10 --retry-connrefused --retry-all-errors http://localhost:3001/api/dashboards/uid/pulse > /dev/null
+      - if: failure()
+        run: docker compose --profile full logs --tail 100

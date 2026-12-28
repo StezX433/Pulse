@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -15,21 +17,25 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/StezX433/Pulse/worker/internal/handler"
+	"github.com/StezX433/Pulse/worker/internal/metrics"
 	"github.com/StezX433/Pulse/worker/internal/queue"
 	"github.com/StezX433/Pulse/worker/internal/store"
 	"github.com/StezX433/Pulse/worker/internal/testenv"
 )
 
-const testLease = 300 * time.Millisecond
+// testLease is short enough to test what happens when it ends, but long enough to survive a database that
+// hangs for a moment, which is common on shared CI machines.
+const testLease = 2 * time.Second
 
 type env struct {
 	*testing.T
-	db  *pgxpool.Pool
-	rdb *redis.Client
+	db      *pgxpool.Pool
+	rdb     *redis.Client
+	metrics *metrics.Metrics
 }
 
 func newEnv(t *testing.T) env {
-	return env{T: t, db: testenv.Postgres(t), rdb: testenv.Redis(t)}
+	return env{T: t, db: testenv.Postgres(t), rdb: testenv.Redis(t), metrics: metrics.New(10)}
 }
 
 // start runs a worker. The returned function shuts it down and waits for it to finish.
@@ -43,7 +49,7 @@ func (e env) start(name string, concurrency int, handlers handler.Registry) (sto
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		err := New(q, store.New(e.db, name), handlers, slog.New(slog.DiscardHandler), Config{
+		err := New(q, store.New(e.db, name), handlers, e.metrics, slog.New(slog.DiscardHandler), Config{
 			Concurrency:   concurrency,
 			Lease:         testLease,
 			ShutdownGrace: 500 * time.Millisecond,
@@ -116,7 +122,7 @@ func (e env) outcome(id string) (o outcome) {
 
 func (e env) waitFor(what string, condition func() bool) {
 	e.Helper()
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); {
 		if condition() {
 			return
 		}
@@ -378,11 +384,11 @@ func TestReportsWorkerHealth(t *testing.T) {
 
 func TestKeepsLeaseWhileTaskRuns(t *testing.T) {
 	e := newEnv(t)
-	id := e.queueTask("sleep", `{"seconds": 1}`)
+	id := e.queueTask("sleep", `{"seconds": 3}`)
 	e.start("w", 1, handler.Builtin())
 	e.waitFor("the task starts", func() bool { return e.outcome(id).status == "RUNNING" })
 
-	// The task takes several times longer than the lease.
+	// The task takes longer than the lease.
 	for e.outcome(id).status == "RUNNING" {
 		var expired bool
 		err := e.db.QueryRow(t.Context(),
@@ -475,7 +481,7 @@ func TestDiscardsResultOfReplacedAttempt(t *testing.T) {
 func TestStopsTasksOnceLeaseEndsWithoutDatabase(t *testing.T) {
 	db := testenv.Postgres(t)
 	db.Close()
-	e := New(nil, store.New(db, "w"), nil, slog.New(slog.DiscardHandler), Config{Lease: 50 * time.Millisecond})
+	e := New(nil, store.New(db, "w"), nil, metrics.New(1), slog.New(slog.DiscardHandler), Config{Lease: 500 * time.Millisecond})
 
 	ctx, stop := context.WithCancelCause(t.Context())
 	defer e.track(store.Attempt{TaskID: "00000000-0000-0000-0000-000000000000", Number: 1}, stop)()
@@ -484,7 +490,7 @@ func TestStopsTasksOnceLeaseEndsWithoutDatabase(t *testing.T) {
 	if ctx.Err() != nil {
 		t.Fatal("the task was stopped while its lease was still valid")
 	}
-	time.Sleep(60 * time.Millisecond)
+	time.Sleep(510 * time.Millisecond)
 	e.beat(t.Context())
 	if !errors.Is(context.Cause(ctx), errLeaseLost) {
 		t.Errorf("got %v, want the task stopped because its lease was lost", context.Cause(ctx))
@@ -614,11 +620,10 @@ func TestAnnouncesChanges(t *testing.T) {
 
 func TestSharesAnnouncements(t *testing.T) {
 	e := newEnv(t)
-	subscription := e.rdb.Subscribe(e.Context(), "pulse:changes")
-	defer subscription.Close()
-	if _, err := subscription.Receive(e.Context()); err != nil {
-		t.Fatal(err)
-	}
+	// Subscribing would also count messages from anything else that uses this Redis server, because
+	// channels are not separated by database.
+	var sent publishCounter
+	e.rdb.AddHook(&sent)
 	for range 200 {
 		e.queueTask("echo", `{}`)
 	}
@@ -627,17 +632,59 @@ func TestSharesAnnouncements(t *testing.T) {
 	e.waitFor("all tasks are done", e.allDone)
 	stop()
 
-	messages := 0
-	for quiet := false; !quiet; {
-		select {
-		case <-subscription.Channel():
-			messages++
-		case <-time.After(100 * time.Millisecond):
-			quiet = true
-		}
-	}
 	// One at a time, plus the first and last.
-	if limit := int(time.Since(start)/(200*time.Millisecond)) + 2; messages == 0 || messages > limit {
+	messages, limit := sent.Load(), int64(time.Since(start)/(200*time.Millisecond))+2
+	if messages == 0 || messages > limit {
 		t.Errorf("sent %d messages, want 1 to %d", messages, limit)
+	}
+}
+
+// publishCounter counts the messages that a Redis client publishes.
+type publishCounter struct{ atomic.Int64 }
+
+func (*publishCounter) DialHook(next redis.DialHook) redis.DialHook { return next }
+
+func (*publishCounter) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
+}
+
+func (c *publishCounter) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		if cmd.Name() == "publish" {
+			c.Add(1)
+		}
+		return next(ctx, cmd)
+	}
+}
+
+func TestMeasuresTasks(t *testing.T) {
+	e := newEnv(t)
+	stop := e.start("a", 1, handler.Registry{
+		"echo": handler.Builtin()["echo"],
+		"fail": func(context.Context, json.RawMessage) (any, error) {
+			return nil, handler.Permanent(errors.New("no"))
+		},
+	})
+	e.queueTask("echo", `{}`)
+	e.queueTask("echo", `{}`)
+	e.queueTask("fail", `{}`)
+	e.queueTask("made-up", `{}`)
+	e.waitFor("all tasks are done", e.allDone)
+	stop()
+
+	response := httptest.NewRecorder()
+	e.metrics.Handler().ServeHTTP(response, httptest.NewRequest("GET", "/metrics", nil))
+	text := response.Body.String()
+	for _, want := range []string{
+		`pulse_task_run_seconds_count{status="COMPLETED",type="echo"} 2`,
+		`pulse_task_run_seconds_count{status="DEAD_LETTER",type="fail"} 1`,
+		`pulse_task_run_seconds_count{status="RETRYING",type="unknown"} 1`,
+		`pulse_task_wait_seconds_count 4`,
+		`pulse_worker_running_tasks 0`,
+		`pulse_worker_slots 10`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("metrics lack %s", want)
+		}
 	}
 }

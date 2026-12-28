@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/StezX433/Pulse/worker/internal/handler"
+	"github.com/StezX433/Pulse/worker/internal/metrics"
 	"github.com/StezX433/Pulse/worker/internal/queue"
 	"github.com/StezX433/Pulse/worker/internal/store"
 )
@@ -30,6 +31,7 @@ type Engine struct {
 	queue    *queue.Queue
 	store    *store.Store
 	handlers handler.Registry
+	metrics  *metrics.Metrics
 	log      *slog.Logger
 	cfg      Config
 	// slots limits concurrency. It holds one item for each running task, and for each task that may
@@ -53,9 +55,11 @@ type Config struct {
 	Backoff func(failures int) time.Duration
 }
 
-func New(q *queue.Queue, s *store.Store, h handler.Registry, log *slog.Logger, cfg Config) *Engine {
+func New(
+	q *queue.Queue, s *store.Store, h handler.Registry, m *metrics.Metrics, log *slog.Logger, cfg Config,
+) *Engine {
 	return &Engine{
-		queue: q, store: s, handlers: h, log: log, cfg: cfg,
+		queue: q, store: s, handlers: h, metrics: m, log: log, cfg: cfg,
 		slots:   make(chan struct{}, cfg.Concurrency),
 		running: make(map[store.Attempt]*runningTask),
 	}
@@ -233,9 +237,14 @@ func (e *Engine) process(ctx context.Context, m queue.Message) {
 func (e *Engine) execute(ctx context.Context, task store.Task, log *slog.Logger) error {
 	log = log.With("type", task.Type, "attempt", task.Attempt)
 	start := time.Now()
+	e.metrics.Started(task.Waited)
+	status := statusUnsaved
+	var duration time.Duration
+	defer func() { e.metrics.Finished(e.typeLabel(task.Type), status, duration) }()
 
 	result, runErr := e.run(ctx, task)
-	log = log.With("duration", time.Since(start).String())
+	duration = time.Since(start)
+	log = log.With("duration", duration.String())
 	if panicErr, ok := errors.AsType[*handler.PanicError](runErr); ok {
 		log.Error("handler panicked", "error", runErr, "stack", string(panicErr.Stack))
 	}
@@ -243,20 +252,24 @@ func (e *Engine) execute(ctx context.Context, task store.Task, log *slog.Logger)
 	ctx, cancel := context.WithTimeout(ctx, ioTimeout)
 	defer cancel()
 
+	var newStatus string
 	var err error
 	if runErr == nil {
+		newStatus = "COMPLETED"
 		err = e.store.Complete(ctx, task, result)
 		if errors.Is(err, store.ErrUnstorable) {
 			runErr = handler.Permanent(err)
 		}
 	}
-	var status string
 	if errors.Is(runErr, errShutdown) {
-		status, err = e.store.Release(ctx, task, runErr.Error())
-		log = log.With("status", status)
+		newStatus, err = e.store.Release(ctx, task, runErr.Error())
+		log = log.With("status", newStatus)
 	} else if runErr != nil {
-		status, err = e.store.Fail(ctx, task, runErr.Error(), handler.IsPermanent(runErr), e.cfg.Backoff(task.Tries))
-		log = log.With("status", status)
+		newStatus, err = e.store.Fail(ctx, task, runErr.Error(), handler.IsPermanent(runErr), e.cfg.Backoff(task.Tries))
+		log = log.With("status", newStatus)
+	}
+	if err == nil {
+		status = newStatus
 	}
 
 	switch {
@@ -272,6 +285,18 @@ func (e *Engine) execute(ctx context.Context, task store.Task, log *slog.Logger)
 		log.Info("task completed")
 	}
 	return nil
+}
+
+// statusUnsaved is reported for attempts whose outcome was not saved, for example because the worker
+// lost its lease.
+const statusUnsaved = "unsaved"
+
+// typeLabel keeps clients from creating a new metric with every task type they make up.
+func (e *Engine) typeLabel(taskType string) string {
+	if _, ok := e.handlers[taskType]; !ok {
+		return "unknown"
+	}
+	return taskType
 }
 
 // run calls the handler, and stops it if it takes too long, if someone cancels the task, or if the

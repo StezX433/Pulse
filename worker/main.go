@@ -18,6 +18,7 @@ import (
 	"github.com/StezX433/Pulse/worker/internal/config"
 	"github.com/StezX433/Pulse/worker/internal/engine"
 	"github.com/StezX433/Pulse/worker/internal/handler"
+	"github.com/StezX433/Pulse/worker/internal/metrics"
 	"github.com/StezX433/Pulse/worker/internal/queue"
 	"github.com/StezX433/Pulse/worker/internal/store"
 )
@@ -67,7 +68,22 @@ func run() error {
 
 	log = log.With("worker", name)
 	log.Info("worker started", "concurrency", cfg.Concurrency)
-	err = engine.New(tasks, store.New(db, name), handler.Builtin(), log, engine.Config{
+	// Kept until the end of the shutdown, while tasks are still running.
+	measurements := metrics.New(cfg.Concurrency)
+	metricsCtx, stopMetrics := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopMetrics()
+	if cfg.MetricsAddress != "" {
+		go func() {
+			// Tasks matter more than metrics, so the worker carries on without them.
+			if err := measurements.Serve(metricsCtx, cfg.MetricsAddress); err != nil {
+				log.Error("could not serve metrics", "error", err)
+			}
+		}()
+	}
+
+	handlers := handler.Builtin()
+	handlers["http"] = handler.HTTP(cfg.HTTPAllowedHosts)
+	err = engine.New(tasks, store.New(db, name), handlers, measurements, log, engine.Config{
 		Concurrency:   cfg.Concurrency,
 		Lease:         cfg.Lease,
 		ShutdownGrace: cfg.ShutdownGrace,

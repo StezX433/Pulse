@@ -1,4 +1,23 @@
+# "docker compose up" starts only the databases, for development. The rest of Pulse is in the "full"
+# profile: docker compose --profile full up --build --wait
 name: pulse
+
+x-environment: &environment
+  DATABASE_URL: postgres://${POSTGRES_USER:-pulse}:${POSTGRES_PASSWORD:-pulse}@postgres:5432/${POSTGRES_DB:-pulse}
+  REDIS_URL: redis://redis:6379
+  # Only reachable from the other containers.
+  METRICS_HOST: 0.0.0.0
+  METRICS_PORT: 9464
+
+x-service: &service
+  profiles: [full]
+  restart: unless-stopped
+  environment: *environment
+  depends_on: &dependencies
+    migrate:
+      condition: service_completed_successfully
+    redis:
+      condition: service_healthy
 
 services:
   postgres:
@@ -31,6 +50,93 @@ services:
       timeout: 3s
       retries: 15
 
+  migrate:
+    profiles: [full]
+    image: pulse-services
+    build:
+      context: .
+      target: services
+    command: ['node', 'packages/db/dist/migrate-cli.js']
+    environment: *environment
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *service
+    image: pulse-services
+    pull_policy: never
+    environment:
+      <<: *environment
+      HOST: 0.0.0.0
+    ports:
+      - '127.0.0.1:${PORT:-3000}:3000'
+    healthcheck:
+      test: ['CMD', 'wget', '-qO', '/dev/null', 'http://127.0.0.1:3000/health']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  scheduler:
+    <<: *service
+    image: pulse-services
+    pull_policy: never
+    command: ['node', 'apps/scheduler/dist/main.js']
+
+  worker:
+    <<: *service
+    image: pulse-worker
+    build: worker
+    environment:
+      <<: *environment
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-10}
+      HTTP_ALLOWED_HOSTS: ${HTTP_ALLOWED_HOSTS:-}
+    deploy:
+      replicas: ${WORKERS:-3}
+    # Longer than running tasks get to finish.
+    stop_grace_period: 40s
+
+  web:
+    profiles: [full]
+    image: pulse-web
+    build:
+      context: .
+      target: web
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - '127.0.0.1:${WEB_PORT:-8080}:8080'
+
+  prometheus:
+    profiles: [full]
+    image: prom/prometheus:v3.17.0
+    restart: unless-stopped
+    ports:
+      - '127.0.0.1:${PROMETHEUS_PORT:-9090}:9090'
+    volumes:
+      - ./infra/prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+
+  grafana:
+    profiles: [full]
+    image: grafana/grafana:13.4.1
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-pulse}
+      # Anyone who can reach it can look, but not change anything.
+      GF_AUTH_ANONYMOUS_ENABLED: 'true'
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/pulse.json
+      GF_ANALYTICS_REPORTING_ENABLED: 'false'
+      GF_ANALYTICS_CHECK_FOR_UPDATES: 'false'
+    ports:
+      - '127.0.0.1:${GRAFANA_PORT:-3001}:3000'
+    volumes:
+      - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/grafana/dashboards:/var/lib/grafana/dashboards:ro
+
 volumes:
   postgres-data:
   redis-data:
+  prometheus-data:
