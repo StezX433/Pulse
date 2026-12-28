@@ -1,0 +1,9 @@
+# Everything that is not needed to build. In particular, .env can contain secrets.
+.git
+.github
+.env*
+**/node_modules
+**/dist
+**/*.tsbuildinfo
+worker/bin
+docs
