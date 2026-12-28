@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -15,6 +17,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/StezX433/Pulse/worker/internal/handler"
+	"github.com/StezX433/Pulse/worker/internal/metrics"
 	"github.com/StezX433/Pulse/worker/internal/queue"
 	"github.com/StezX433/Pulse/worker/internal/store"
 	"github.com/StezX433/Pulse/worker/internal/testenv"
@@ -24,12 +27,13 @@ const testLease = 300 * time.Millisecond
 
 type env struct {
 	*testing.T
-	db  *pgxpool.Pool
-	rdb *redis.Client
+	db      *pgxpool.Pool
+	rdb     *redis.Client
+	metrics *metrics.Metrics
 }
 
 func newEnv(t *testing.T) env {
-	return env{T: t, db: testenv.Postgres(t), rdb: testenv.Redis(t)}
+	return env{T: t, db: testenv.Postgres(t), rdb: testenv.Redis(t), metrics: metrics.New(10)}
 }
 
 // start runs a worker. The returned function shuts it down and waits for it to finish.
@@ -43,7 +47,7 @@ func (e env) start(name string, concurrency int, handlers handler.Registry) (sto
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		err := New(q, store.New(e.db, name), handlers, slog.New(slog.DiscardHandler), Config{
+		err := New(q, store.New(e.db, name), handlers, e.metrics, slog.New(slog.DiscardHandler), Config{
 			Concurrency:   concurrency,
 			Lease:         testLease,
 			ShutdownGrace: 500 * time.Millisecond,
@@ -475,7 +479,7 @@ func TestDiscardsResultOfReplacedAttempt(t *testing.T) {
 func TestStopsTasksOnceLeaseEndsWithoutDatabase(t *testing.T) {
 	db := testenv.Postgres(t)
 	db.Close()
-	e := New(nil, store.New(db, "w"), nil, slog.New(slog.DiscardHandler), Config{Lease: 50 * time.Millisecond})
+	e := New(nil, store.New(db, "w"), nil, metrics.New(1), slog.New(slog.DiscardHandler), Config{Lease: 50 * time.Millisecond})
 
 	ctx, stop := context.WithCancelCause(t.Context())
 	defer e.track(store.Attempt{TaskID: "00000000-0000-0000-0000-000000000000", Number: 1}, stop)()
@@ -639,5 +643,37 @@ func TestSharesAnnouncements(t *testing.T) {
 	// One at a time, plus the first and last.
 	if limit := int(time.Since(start)/(200*time.Millisecond)) + 2; messages == 0 || messages > limit {
 		t.Errorf("sent %d messages, want 1 to %d", messages, limit)
+	}
+}
+
+func TestMeasuresTasks(t *testing.T) {
+	e := newEnv(t)
+	stop := e.start("a", 1, handler.Registry{
+		"echo": handler.Builtin()["echo"],
+		"fail": func(context.Context, json.RawMessage) (any, error) {
+			return nil, handler.Permanent(errors.New("no"))
+		},
+	})
+	e.queueTask("echo", `{}`)
+	e.queueTask("echo", `{}`)
+	e.queueTask("fail", `{}`)
+	e.queueTask("made-up", `{}`)
+	e.waitFor("all tasks are done", e.allDone)
+	stop()
+
+	response := httptest.NewRecorder()
+	e.metrics.Handler().ServeHTTP(response, httptest.NewRequest("GET", "/metrics", nil))
+	text := response.Body.String()
+	for _, want := range []string{
+		`pulse_task_run_seconds_count{status="COMPLETED",type="echo"} 2`,
+		`pulse_task_run_seconds_count{status="DEAD_LETTER",type="fail"} 1`,
+		`pulse_task_run_seconds_count{status="RETRYING",type="unknown"} 1`,
+		`pulse_task_wait_seconds_count 4`,
+		`pulse_worker_running_tasks 0`,
+		`pulse_worker_slots 10`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("metrics lack %s", want)
+		}
 	}
 }
