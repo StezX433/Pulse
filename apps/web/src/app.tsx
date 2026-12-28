@@ -2,6 +2,7 @@ import { Route, Routes } from 'react-router';
 import { Layout } from './components/layout.js';
 import { NotFoundPage } from './pages/not-found.js';
 import { OverviewPage } from './pages/overview.js';
+import { TasksPage } from './pages/tasks.js';
 import { Session } from './session.js';
 
 export function App() {
@@ -11,6 +12,7 @@ export function App() {
         <Routes>
           <Route element={<Layout onSignOut={signOut} />}>
             <Route index element={<OverviewPage />} />
+            <Route path="tasks" element={<TasksPage />} />
             <Route path="*" element={<NotFoundPage />} />
           </Route>
         </Routes>

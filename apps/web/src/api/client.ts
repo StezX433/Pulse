@@ -38,10 +38,15 @@ export function createApiClient(apiKey: string, onUnauthorized: () => void): Api
   };
 }
 
+interface ErrorBody {
+  error: { message: string; issues?: { path: string; message: string }[] };
+}
+
 async function readMessage(response: Response): Promise<string> {
   try {
-    const { error } = (await response.json()) as { error: { message: string } };
-    return error.message;
+    const { error } = (await response.json()) as ErrorBody;
+    const details = error.issues?.map(({ path, message }) => `${path}: ${message}`) ?? [];
+    return [error.message, ...details].join('. ');
   } catch {
     // Not from the API itself. The development server answers like this while the API is down.
     return `The Pulse API is not available (${response.status})`;
