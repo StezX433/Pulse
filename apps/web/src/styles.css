@@ -631,3 +631,21 @@ td code {
   padding-left: 20px;
   overflow-wrap: anywhere;
 }
+
+.load {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+meter {
+  width: 80px;
+}
+
+.visually-hidden {
+  position: absolute;
+  overflow: hidden;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+}
