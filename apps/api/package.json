@@ -4,6 +4,11 @@
   "private": true,
   "license": "MIT",
   "type": "module",
+  "exports": {
+    "./types": {
+      "types": "./dist/types.d.ts"
+    }
+  },
   "dependencies": {
     "@fastify/websocket": "^11.3.8",
     "@pulse/db": "*",

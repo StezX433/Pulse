@@ -11,6 +11,16 @@ interface TaskEventRow {
   created_at: Date;
 }
 
+export function toTaskEvent(row: TaskEventRow) {
+  return {
+    from: row.from_status,
+    to: row.to_status,
+    attempt: row.attempt,
+    error: row.error,
+    at: row.created_at,
+  };
+}
+
 export function getTaskRoute(app: FastifyInstance, pool: Pool) {
   app.get('/tasks/:id', async (request) => {
     const { id } = taskIdSchema.parse(request.params);
@@ -25,15 +35,6 @@ export function getTaskRoute(app: FastifyInstance, pool: Pool) {
 
     const task = tasks.rows[0];
     if (!task) throw taskNotFound();
-    return {
-      ...toTask(task),
-      events: events.rows.map((event) => ({
-        from: event.from_status,
-        to: event.to_status,
-        attempt: event.attempt,
-        error: event.error,
-        at: event.created_at,
-      })),
-    };
+    return { ...toTask(task), events: events.rows.map(toTaskEvent) };
   });
 }
