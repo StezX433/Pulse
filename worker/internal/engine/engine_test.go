@@ -618,11 +618,10 @@ func TestAnnouncesChanges(t *testing.T) {
 
 func TestSharesAnnouncements(t *testing.T) {
 	e := newEnv(t)
-	subscription := e.rdb.Subscribe(e.Context(), "pulse:changes")
-	defer subscription.Close()
-	if _, err := subscription.Receive(e.Context()); err != nil {
-		t.Fatal(err)
-	}
+	// Subscribing would also count messages from anything else that uses this Redis server, because
+	// channels are not separated by database.
+	var sent publishCounter
+	e.rdb.AddHook(&sent)
 	for range 200 {
 		e.queueTask("echo", `{}`)
 	}
@@ -631,18 +630,28 @@ func TestSharesAnnouncements(t *testing.T) {
 	e.waitFor("all tasks are done", e.allDone)
 	stop()
 
-	messages := 0
-	for quiet := false; !quiet; {
-		select {
-		case <-subscription.Channel():
-			messages++
-		case <-time.After(100 * time.Millisecond):
-			quiet = true
-		}
-	}
 	// One at a time, plus the first and last.
-	if limit := int(time.Since(start)/(200*time.Millisecond)) + 2; messages == 0 || messages > limit {
+	messages, limit := sent.Load(), int64(time.Since(start)/(200*time.Millisecond))+2
+	if messages == 0 || messages > limit {
 		t.Errorf("sent %d messages, want 1 to %d", messages, limit)
+	}
+}
+
+// publishCounter counts the messages that a Redis client publishes.
+type publishCounter struct{ atomic.Int64 }
+
+func (*publishCounter) DialHook(next redis.DialHook) redis.DialHook { return next }
+
+func (*publishCounter) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
+}
+
+func (c *publishCounter) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		if cmd.Name() == "publish" {
+			c.Add(1)
+		}
+		return next(ctx, cmd)
 	}
 }
 
