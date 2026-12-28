@@ -1,5 +1,6 @@
 import { Route, Routes } from 'react-router';
 import { Layout } from './components/layout.js';
+import { DeadLetterPage } from './pages/dead-letter.js';
 import { NotFoundPage } from './pages/not-found.js';
 import { OverviewPage } from './pages/overview.js';
 import { RunPage } from './pages/run.js';
@@ -23,6 +24,7 @@ export function App() {
             <Route path="runs/:id" element={<RunPage />} />
             <Route path="schedules" element={<SchedulesPage />} />
             <Route path="workers" element={<WorkersPage />} />
+            <Route path="dead-letter" element={<DeadLetterPage />} />
             <Route path="*" element={<NotFoundPage />} />
           </Route>
         </Routes>
