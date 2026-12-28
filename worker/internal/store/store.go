@@ -38,6 +38,8 @@ type Task struct {
 	// Tries is how many attempts have counted towards the limit, including this one.
 	Tries   int
 	Timeout time.Duration
+	// Waited is how long the task was in the queue.
+	Waited time.Duration
 }
 
 type Store struct {
@@ -66,8 +68,8 @@ func (s *Store) Claim(ctx context.Context, id string, lease time.Duration) (Task
 			lease_expires_at = now() + $3, error = null
 		where id = $1 and status = 'QUEUED'
 		returning id::text, type, payload, attempt, attempt - uncounted_attempts,
-			timeout_seconds`, uuid, s.worker, lease,
-	).Scan(&t.ID, &t.Type, &t.Payload, &t.Attempt, &t.Tries, &timeoutSeconds)
+			timeout_seconds, coalesce(greatest(now() - queued_at, '0'), '0')`, uuid, s.worker, lease,
+	).Scan(&t.ID, &t.Type, &t.Payload, &t.Attempt, &t.Tries, &timeoutSeconds, &t.Waited)
 
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Task{}, ErrNotClaimable
