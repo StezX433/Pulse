@@ -9,7 +9,15 @@ export default defineConfig(
   js.configs.recommended,
   {
     files: ['scripts/**/*.js'],
-    languageOptions: { globals: { process: 'readonly', console: 'readonly' } },
+    languageOptions: {
+      globals: {
+        console: 'readonly',
+        fetch: 'readonly',
+        performance: 'readonly',
+        process: 'readonly',
+        URLSearchParams: 'readonly',
+      },
+    },
   },
   {
     files: ['**/*.{ts,tsx}'],
