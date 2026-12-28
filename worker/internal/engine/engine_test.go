@@ -572,3 +572,72 @@ func TestRecoversWhenRedisLosesItsData(t *testing.T) {
 	second := e.queueTask("echo", `{}`)
 	e.waitFor("the second task completes", func() bool { return e.outcome(second).status == "COMPLETED" })
 }
+
+func TestAnnouncesChanges(t *testing.T) {
+	e := newEnv(t)
+	subscription := e.rdb.Subscribe(e.Context(), "pulse:changes")
+	defer subscription.Close()
+	if _, err := subscription.Receive(e.Context()); err != nil { // Confirms the subscription.
+		t.Fatal(err)
+	}
+	expectMessage := func(after string) {
+		t.Helper()
+		select {
+		case <-subscription.Channel():
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no message after %s", after)
+		}
+	}
+
+	finish := make(chan struct{})
+	stop := e.start("a", 1, handler.Registry{
+		"wait": func(context.Context, json.RawMessage) (any, error) {
+			<-finish
+			return nil, nil
+		},
+	})
+	expectMessage("the worker started")
+
+	id := e.queueTask("wait", `{}`)
+	expectMessage("the task started")
+	if status := e.outcome(id).status; status != "RUNNING" {
+		t.Errorf("the task is %s", status)
+	}
+	close(finish)
+	expectMessage("the task finished")
+	if status := e.outcome(id).status; status != "COMPLETED" {
+		t.Errorf("the task is %s", status)
+	}
+	stop()
+	expectMessage("the worker stopped")
+}
+
+func TestSharesAnnouncements(t *testing.T) {
+	e := newEnv(t)
+	subscription := e.rdb.Subscribe(e.Context(), "pulse:changes")
+	defer subscription.Close()
+	if _, err := subscription.Receive(e.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for range 200 {
+		e.queueTask("echo", `{}`)
+	}
+	start := time.Now()
+	stop := e.start("a", 10, handler.Builtin())
+	e.waitFor("all tasks are done", e.allDone)
+	stop()
+
+	messages := 0
+	for quiet := false; !quiet; {
+		select {
+		case <-subscription.Channel():
+			messages++
+		case <-time.After(100 * time.Millisecond):
+			quiet = true
+		}
+	}
+	// One at a time, plus the first and last.
+	if limit := int(time.Since(start)/(200*time.Millisecond)) + 2; messages == 0 || messages > limit {
+		t.Errorf("sent %d messages, want 1 to %d", messages, limit)
+	}
+}
