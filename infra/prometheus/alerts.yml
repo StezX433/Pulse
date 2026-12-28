@@ -1,0 +1,56 @@
+groups:
+  - name: pulse
+    rules:
+      - alert: PulseApiDown
+        expr: absent(up{job="api"} == 1)
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: The API is not running. Clients cannot create tasks.
+
+      - alert: PulseSchedulerDown
+        expr: absent(up{job="scheduler"} == 1)
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: No scheduler is running. New tasks are not being queued.
+
+      - alert: PulseNoWorkers
+        expr: max(pulse_workers_online) == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: No worker is online. Tasks are waiting.
+
+      - alert: PulseQueueSlow
+        expr: max(pulse_queue_oldest_task_seconds) > 120
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: A task has been in the queue for {{ $value | humanizeDuration }}. Consider adding workers.
+
+      - alert: PulseTasksFailing
+        # Attempts that ended in a retry are not counted, because they may still succeed.
+        expr: |
+          sum(rate(pulse_task_run_seconds_count{status="DEAD_LETTER"}[10m]))
+            / sum(rate(pulse_task_run_seconds_count{status=~"COMPLETED|DEAD_LETTER"}[10m])) > 0.05
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: '{{ $value | humanizePercentage }} of tasks end in the dead-letter list.'
+
+      - alert: PulseSchedulerJobFailing
+        expr: sum by (name) (increase(pulse_scheduler_job_errors_total[5m])) > 5
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: The scheduler job "{{ $labels.name }}" keeps failing. Its log says why.
+
+      - alert: PulseApiErrors
+        expr: |
+          sum(rate(pulse_http_request_duration_seconds_count{status=~"5.."}[5m]))
+            / sum(rate(pulse_http_request_duration_seconds_count[5m])) > 0.05
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: '{{ $value | humanizePercentage }} of API requests fail.'

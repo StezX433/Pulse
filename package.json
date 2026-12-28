@@ -26,6 +26,7 @@
     "start:web": "tsc -b && npm run dev -w @pulse/web",
     "start:worker": "node --env-file-if-exists=.env scripts/worker.js",
     "test:e2e": "tsc -b && node scripts/test.js --config vitest.e2e.config.ts",
+    "test:alerts": "node scripts/test-alerts.js",
     "test:worker": "go -C worker test -timeout 2m ./..."
   },
   "devDependencies": {

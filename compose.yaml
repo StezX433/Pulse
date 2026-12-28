@@ -109,6 +109,17 @@ services:
     ports:
       - '127.0.0.1:${WEB_PORT:-8080}:8080'
 
+  prometheus:
+    profiles: [full]
+    image: prom/prometheus:v3.17.0
+    restart: unless-stopped
+    ports:
+      - '127.0.0.1:${PROMETHEUS_PORT:-9090}:9090'
+    volumes:
+      - ./infra/prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+
 volumes:
   postgres-data:
   redis-data:
+  prometheus-data:
