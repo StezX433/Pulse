@@ -3,10 +3,13 @@
 A distributed job scheduler and workflow engine. Developers submit tasks through an API, and Pulse
 schedules them, distributes them across workers, tracks their progress and recovers from failures.
 
-![The Pulse dashboard with sample data, showing live task counts and two charts of the last day](docs/dashboard.png)
+![The Pulse dashboard: live task counts, a workflow whose steps run one after another, and a task that a second worker finished after the first one was killed](docs/demo.gif)
 
-> **Status:** in development. Everything below works, except for the monitoring features, which are
-> next.
+- **Fast:** about 1,250 tasks per second on one laptop
+- **Scales:** six workers did six times as much as one
+- **Survives crashes:** 6,000 of 6,000 tasks completed although one of three workers was killed
+
+[Benchmarks](docs/benchmarks.md) shows how these were measured.
 
 ## Why
 
@@ -22,7 +25,7 @@ workers and takes care of retries, scheduling and recovery.
 - **Workflows:** tasks with dependencies, run as a directed acyclic graph (DAG)
 - **Dashboard:** live task status, run times, worker health, workflow graphs and replaying failed
   tasks
-- **Monitoring (planned):** Prometheus metrics and Grafana dashboards
+- **Monitoring:** Prometheus metrics, alerts and a Grafana dashboard
 
 ## Architecture
 
@@ -39,6 +42,7 @@ flowchart TD
     W1 & W2 & W3 <-->|claims, leases, results| PG
     W1 & W2 & W3 & Scheduler -->|something changed| PubSub[Redis Pub/Sub]
     PubSub --> API
+    Prometheus[Prometheus<br/>and Grafana] -.->|metrics| API & Scheduler & W1 & W2 & W3
 ```
 
 PostgreSQL holds the state of every task. Redis only delivers messages, so a lost message can always
@@ -81,7 +85,43 @@ stateDiagram-v2
 | Testing               | Vitest, Go testing               |
 | Deployment            | Docker                           |
 
-## Running locally
+## Quickstart
+
+You only need Docker.
+
+```sh
+docker compose --profile full up --build --wait
+docker compose exec api node apps/api/dist/auth/cli.js create local     # prints an API key
+```
+
+Open the dashboard at <http://localhost:8080> and sign in with the key. Then submit a task, with the key in
+`PULSE_API_KEY`, and watch it appear:
+
+```sh
+curl http://localhost:3000/tasks \
+  -H "Authorization: Bearer $PULSE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"type": "echo", "payload": {"message": "hello"}}'
+```
+
+This starts three workers. Set `WORKERS` to change that. Grafana is at <http://localhost:3001>.
+
+To stop everything, run `docker compose --profile full down`. Your data is kept, unless you add `-v`.
+
+All ports only accept connections from your own computer, and the passwords are defaults for local use.
+Before running Pulse on a server, change them and put HTTPS in front of the dashboard and API.
+
+## Documentation
+
+- [API reference](docs/api.md): every endpoint, field and error
+- [Schedules](docs/schedules.md): cron expressions, time zones and missed runs
+- [Workflows](docs/workflows.md): chaining tasks and passing results between them
+- [Reliability](docs/reliability.md): what Pulse guarantees and how it recovers from failures
+- [Monitoring](docs/monitoring.md): metrics, alerts and the Grafana dashboard
+- [Benchmarks](docs/benchmarks.md): how fast it is, and how that was measured
+- [Architecture decisions](docs/decisions.md): why it is built this way, and what that costs
+
+## Development
 
 You need Node.js 22.13 or later, Go 1.27.1 or later, and Docker.
 
@@ -102,42 +142,7 @@ npm run start:worker
 npm run start:web                # the dashboard, at http://localhost:5173
 ```
 
-Sign in to the dashboard with your API key. Then submit a task, with your key in `PULSE_API_KEY`:
-
-```sh
-curl http://localhost:3000/tasks \
-  -H "Authorization: Bearer $PULSE_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"type": "echo", "payload": {"message": "hello"}}'
-```
-
-| Endpoint                 | Purpose                                                              |
-| ------------------------ | -------------------------------------------------------------------- |
-| `POST /tasks`            | Create a task. Send an `Idempotency-Key` header to make retries safe |
-| `GET /tasks`             | List tasks, filtered by `status`, `type`, `priority` or `scheduleId` |
-| `GET /tasks/:id`         | Get a task and its history                                           |
-| `POST /tasks/:id/cancel` | Cancel a task. One that is running stops within a few seconds        |
-| `POST /tasks/:id/replay` | Run a `DEAD_LETTER` task again, with a full set of attempts          |
-| `POST /schedules`        | Create a schedule, which creates a task on each run                  |
-| `GET /schedules`         | List schedules                                                       |
-| `GET /schedules/:id`     | Get a schedule                                                       |
-| `PATCH /schedules/:id`   | Change a schedule. `task` is replaced as a whole                     |
-| `DELETE /schedules/:id`  | Delete a schedule, but keep the tasks it created                     |
-| `POST /schedules/:id/pause`, `/resume` | Stop and restart a schedule. Runs during a pause are not made up for |
-| `POST /workflows`        | Create a workflow: steps that wait for each other                    |
-| `GET /workflows`         | List workflows                                                       |
-| `GET /workflows/:id`     | Get a workflow                                                       |
-| `PUT /workflows/:id`     | Replace a workflow. Runs that already started are not affected       |
-| `DELETE /workflows/:id`  | Delete a workflow, but keep its runs                                 |
-| `POST /workflows/:id/runs` | Start a workflow, with an optional `input`                         |
-| `GET /runs`              | List runs, filtered by `workflowId` or `status`                      |
-| `POST /runs/:id/cancel`  | Cancel a run and every step that has not finished                    |
-| `GET /runs/:id`          | Get a run and the state of its steps                                 |
-| `GET /workers`           | List workers and whether they are online                             |
-| `GET /stats/current`     | Count tasks by their current status                                  |
-| `GET /stats/history`     | Outcomes and run times over a `range` of `1h`, `24h` or `7d`         |
-| `GET /live`              | A WebSocket that says when to load data again                        |
-| `GET /health`            | Check that the API can reach the database. Needs no API key          |
+If you ran the quickstart, stop it first, because both use the same ports.
 
 ### Task types
 
@@ -149,18 +154,14 @@ curl http://localhost:3000/tasks \
 
 Add your own in [`worker/internal/handler`](worker/internal/handler/builtin.go).
 
-[Schedules](docs/schedules.md) explains cron expressions, time zones and missed runs.
-
-[Workflows](docs/workflows.md) explains how to chain tasks and pass results between them.
-
 Handlers can run more than once for the same task, so they must be safe to repeat. See
 [Reliability](docs/reliability.md) for what Pulse guarantees and how it recovers from failures.
 
 ### Tests
 
 Run `npm test` for the TypeScript services, `npm run test:worker` for the worker, and
-`npm run test:e2e` for everything together. All of them need PostgreSQL and Redis running. They use
-temporary databases, and Redis databases 13 to 15.
+`npm run test:e2e` for everything together. They need PostgreSQL and Redis running, and use temporary
+databases and Redis databases 13 to 15. `npm run test:alerts` tests the alerts, and only needs Docker.
 
 ## License
 
