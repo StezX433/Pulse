@@ -102,7 +102,15 @@ jobs:
           cache-dependency-path: worker/go.sum
       - run: test -z "$(gofmt -l . | tee /dev/stderr)"
       - run: go vet ./...
-      - run: go test -race ./...
+      - run: go test -race ./... 2>&1 | tee "$RUNNER_TEMP/test.log"
+        shell: bash # Fails if any command in the pipe does.
+      - name: Show what failed on the pull request
+        if: failure()
+        run: |
+          [ -f "$RUNNER_TEMP/test.log" ] || exit 0
+          failures=$(grep -E -A 5 -e '--- FAIL|DATA RACE|^panic:' "$RUNNER_TEMP/test.log" | head -40)
+          echo "::error title=Go tests::${failures//$'\n'/%0A}"
+        shell: bash
 
   e2e:
     name: End to end
