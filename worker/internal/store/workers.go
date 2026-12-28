@@ -3,15 +3,17 @@ package store
 import (
 	"context"
 	"fmt"
+	"time"
 )
 
 // Register adds this worker, and removes workers that have not been seen for a week.
-func (s *Store) Register(ctx context.Context, concurrency int) error {
+func (s *Store) Register(ctx context.Context, concurrency int, lease time.Duration) error {
 	_, err := s.db.Exec(ctx, "delete from workers where last_seen_at < now() - interval '7 days'")
 	if err != nil {
 		return fmt.Errorf("remove old workers: %w", err)
 	}
-	_, err = s.db.Exec(ctx, "insert into workers (id, concurrency) values ($1, $2)", s.worker, concurrency)
+	_, err = s.db.Exec(ctx,
+		"insert into workers (id, concurrency, lease) values ($1, $2, $3)", s.worker, concurrency, lease)
 	if err != nil {
 		return fmt.Errorf("register worker: %w", err)
 	}
