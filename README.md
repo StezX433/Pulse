@@ -163,6 +163,9 @@ Run `npm test` for the TypeScript services, `npm run test:worker` for the worker
 `npm run test:e2e` for everything together. They need PostgreSQL and Redis running, and use temporary
 databases and Redis databases 13 to 15. `npm run test:alerts` tests the alerts, and only needs Docker.
 
+Stop Pulse first, and run one at a time: some tests listen for live updates, which everything on the same
+Redis server receives.
+
 ## License
 
 [MIT](LICENSE)
