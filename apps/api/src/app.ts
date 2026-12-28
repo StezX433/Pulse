@@ -1,17 +1,23 @@
+import websocket from '@fastify/websocket';
 import type { Pool } from '@pulse/db';
 import Fastify, { type FastifyInstance, type FastifyServerOptions } from 'fastify';
 import { requireApiKey } from './auth/require-api-key.js';
 import { handleError } from './errors.js';
+import type { Changes } from './live/changes.js';
+import { liveRoute } from './live/route.js';
 import { scheduleRoutes } from './schedules/routes.js';
+import { statsRoutes } from './stats/routes.js';
 import { taskRoutes } from './tasks/routes.js';
+import { workerRoutes } from './workers/routes.js';
 import { workflowRoutes } from './workflows/routes.js';
 
 interface AppOptions {
   pool: Pool;
+  changes: Changes;
   logger?: FastifyServerOptions['logger'];
 }
 
-export function buildApp({ pool, logger = false }: AppOptions): FastifyInstance {
+export function buildApp({ pool, changes, logger = false }: AppOptions): FastifyInstance {
   const app = Fastify({ logger });
 
   app.setErrorHandler(handleError);
@@ -29,11 +35,24 @@ export function buildApp({ pool, logger = false }: AppOptions): FastifyInstance 
     }
   });
 
+  // Clients only ever send their API key.
+  app.register(websocket, { options: { maxPayload: 1024 } });
+  app.register((live, _options, done) => {
+    liveRoute(live, pool, changes);
+    done();
+  });
+
   app.register((secured, _options, done) => {
     requireApiKey(secured, pool);
+    secured.addHook('onResponse', (request, reply, hookDone) => {
+      if (request.method !== 'GET' && reply.statusCode < 300) changes.announce();
+      hookDone();
+    });
     taskRoutes(secured, pool);
     scheduleRoutes(secured, pool);
     workflowRoutes(secured, pool);
+    workerRoutes(secured, pool);
+    statsRoutes(secured, pool);
     done();
   });
 

@@ -124,6 +124,16 @@ export class Pulse {
     return this.request('POST', `/workflows/${id}/runs`, { input });
   }
 
+  /** Connects like the dashboard does. Calls `onChange` each time there is something new to load. */
+  async listen(onChange: () => void): Promise<WebSocket> {
+    const socket = new WebSocket(`${this.url.replace('http', 'ws')}/live`);
+    await once(socket, 'open');
+    socket.send(JSON.stringify({ apiKey: this.apiKey }));
+    await once(socket, 'message');
+    socket.addEventListener('message', onChange);
+    return socket;
+  }
+
   waitForStatus(id: string, status: TaskStatus): Promise<Task> {
     return this.waitFor(`/tasks/${id}`, status);
   }

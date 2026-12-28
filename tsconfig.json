@@ -5,6 +5,7 @@
     { "path": "packages/db" },
     { "path": "apps/api" },
     { "path": "apps/scheduler" },
+    { "path": "apps/web" },
     { "path": "tests/e2e" }
   ]
 }

@@ -80,3 +80,15 @@ row locks (`FOR UPDATE SKIP LOCKED`) and a unique constraint on each scheduled r
 duplicates.
 
 **Cost.** One more service to deploy.
+
+## 9. Live updates say that something changed, not what
+
+**Decision.** After changing a task, a service publishes an empty message on Redis Pub/Sub. The API
+passes it on to dashboards over WebSocket, at most once a second. Dashboards then load what they
+show through the normal endpoints.
+
+**Why.** Pub/Sub messages can be lost, and can arrive after newer data. If they carried task states,
+a dashboard could end up showing a wrong one. A lost hint only causes a delay, because dashboards also
+refresh every 10 seconds. Thousands of changes a second cost each dashboard one refresh.
+
+**Cost.** Dashboards sometimes load data that has not changed.

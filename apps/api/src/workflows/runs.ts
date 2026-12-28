@@ -29,7 +29,7 @@ interface RunRow {
   finished_at: Date | null;
 }
 
-function toRun(row: RunRow) {
+export function toRun(row: RunRow) {
   return {
     id: row.id,
     workflowId: row.workflow_id,
@@ -121,7 +121,7 @@ function runNotFound(): HttpError {
   return new HttpError(404, 'run_not_found', 'Workflow run not found');
 }
 
-async function getRun(pool: Pool, id: string) {
+export async function getRun(pool: Pool, id: string) {
   const [runs, tasks] = await Promise.all([
     pool.query<RunRow>('select * from workflow_runs where id = $1', [id]),
     pool.query<TaskSummaryRow & { depends_on: string[] }>(
