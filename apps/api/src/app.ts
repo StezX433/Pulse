@@ -6,6 +6,7 @@ import { handleError } from './errors.js';
 import type { Changes } from './live/changes.js';
 import { liveRoute } from './live/route.js';
 import { scheduleRoutes } from './schedules/routes.js';
+import { statsRoutes } from './stats/routes.js';
 import { taskRoutes } from './tasks/routes.js';
 import { workerRoutes } from './workers/routes.js';
 import { workflowRoutes } from './workflows/routes.js';
@@ -51,6 +52,7 @@ export function buildApp({ pool, changes, logger = false }: AppOptions): Fastify
     scheduleRoutes(secured, pool);
     workflowRoutes(secured, pool);
     workerRoutes(secured, pool);
+    statsRoutes(secured, pool);
     done();
   });
 
