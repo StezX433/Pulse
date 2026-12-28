@@ -3,6 +3,7 @@
   "references": [
     { "path": "packages/shared" },
     { "path": "packages/db" },
+    { "path": "packages/metrics" },
     { "path": "apps/api" },
     { "path": "apps/scheduler" },
     { "path": "apps/web" },

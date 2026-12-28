@@ -12,6 +12,7 @@
   "dependencies": {
     "@fastify/websocket": "^11.3.8",
     "@pulse/db": "*",
+    "@pulse/metrics": "*",
     "@pulse/shared": "*",
     "fastify": "^5.12.10",
     "redis": "^6.4.0",
