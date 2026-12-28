@@ -1,9 +1,15 @@
 import { createPool, type Pool } from '@pulse/db';
 import { createTestDatabase, type TestDatabase } from '@pulse/db/testing';
-import { CONSUMER_GROUP, streamKey, TASK_PRIORITIES, type TaskPriority } from '@pulse/shared';
+import {
+  CHANGES_CHANNEL,
+  CONSUMER_GROUP,
+  streamKey,
+  TASK_PRIORITIES,
+  type TaskPriority,
+} from '@pulse/shared';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest';
 import { dispatchDueTasks } from './dispatch.js';
-import { createRedis, type Redis } from './redis.js';
+import { announceChange, createRedis, type Redis } from './redis.js';
 import { resendLostTasks } from './resend.js';
 
 // A separate Redis database, so tests never touch real queues.
@@ -108,6 +114,25 @@ describe('dispatchDueTasks', () => {
     await expect(dispatchDueTasks(pool, offline)).rejects.toThrow();
     const { rows } = await pool.query("select 1 from tasks where status = 'PENDING'");
     expect(rows).toHaveLength(1);
+  });
+});
+
+describe('announceChange', () => {
+  test('sends a message', async () => {
+    const subscriber = redis.duplicate();
+    await subscriber.connect();
+    try {
+      const received = new Promise((resolve) => {
+        void subscriber.subscribe(CHANGES_CHANNEL, resolve).then(() => announceChange(redis));
+      });
+      expect(await received).toBe('');
+    } finally {
+      subscriber.destroy();
+    }
+  });
+
+  test('ignores a Redis outage', async () => {
+    await announceChange(createRedis('redis://127.0.0.1:1', () => undefined));
   });
 });
 
