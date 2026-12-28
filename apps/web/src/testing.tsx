@@ -1,4 +1,4 @@
-import type { TaskSummary } from '@pulse/api/types';
+import type { TaskSummary, Worker } from '@pulse/api/types';
 import { cleanup, render } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, vi } from 'vitest';
@@ -101,6 +101,19 @@ export function makeTask(changes: Partial<TaskSummary> = {}): TaskSummary {
     startedAt: null,
     cancelRequestedAt: null,
     finishedAt: null,
+    ...changes,
+  };
+}
+
+export function makeWorker(changes: Partial<Worker> = {}): Worker {
+  return {
+    id: 'worker',
+    status: 'online',
+    concurrency: 10,
+    runningTasks: 0,
+    startedAt: '2026-01-01T10:00:00.000Z',
+    lastSeenAt: '2026-01-01T10:00:00.000Z',
+    stoppedAt: null,
     ...changes,
   };
 }

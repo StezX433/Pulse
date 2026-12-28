@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
-import type { CurrentTasks, History, Worker } from '@pulse/api/types';
+import type { CurrentTasks, History } from '@pulse/api/types';
 import { fireEvent, screen, within } from '@testing-library/react';
 import { expect, test } from 'vitest';
-import { renderApp, setUpApp } from '../testing.js';
+import { makeWorker, renderApp, setUpApp } from '../testing.js';
 
 setUpApp();
 
@@ -34,19 +34,16 @@ const current: CurrentTasks = {
   RETRYING: 2,
   DEAD_LETTER: 4,
 };
-const worker = (id: string, status: Worker['status']): Worker => ({
-  id,
-  status,
-  concurrency: 10,
-  runningTasks: 0,
-  startedAt: '2026-01-01T10:00:00.000Z',
-  lastSeenAt: '2026-01-01T10:00:00.000Z',
-  stoppedAt: null,
-});
 const responses = {
   'GET /stats/current': current,
   'GET /stats/history': history,
-  'GET /workers': { items: [worker('a', 'online'), worker('b', 'online'), worker('c', 'offline')] },
+  'GET /workers': {
+    items: [
+      makeWorker({ id: 'a' }),
+      makeWorker({ id: 'b' }),
+      makeWorker({ id: 'c', status: 'offline' }),
+    ],
+  },
 };
 
 function tile(region: string, label: string) {

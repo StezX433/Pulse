@@ -4,6 +4,7 @@ import { NotFoundPage } from './pages/not-found.js';
 import { OverviewPage } from './pages/overview.js';
 import { TaskPage } from './pages/task.js';
 import { TasksPage } from './pages/tasks.js';
+import { WorkersPage } from './pages/workers.js';
 import { Session } from './session.js';
 
 export function App() {
@@ -15,6 +16,7 @@ export function App() {
             <Route index element={<OverviewPage />} />
             <Route path="tasks" element={<TasksPage />} />
             <Route path="tasks/:id" element={<TaskPage />} />
+            <Route path="workers" element={<WorkersPage />} />
             <Route path="*" element={<NotFoundPage />} />
           </Route>
         </Routes>

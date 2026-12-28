@@ -5,6 +5,7 @@ import { Logo } from './logo.js';
 const LINKS = [
   { to: '/', label: 'Overview' },
   { to: '/tasks', label: 'Tasks' },
+  { to: '/workers', label: 'Workers' },
 ];
 
 export function Layout({ onSignOut }: { onSignOut: () => void }) {
