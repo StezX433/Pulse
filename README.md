@@ -3,8 +3,10 @@
 A distributed job scheduler and workflow engine. Developers submit tasks through an API, and Pulse
 schedules them, distributes them across workers, tracks their progress and recovers from failures.
 
-> **Status:** early development. The sections below describe the design; features are being added
-> phase by phase.
+![The Pulse dashboard with sample data, showing live task counts and two charts of the last day](docs/dashboard.png)
+
+> **Status:** in development. Everything below works, except for the monitoring features, which are
+> next.
 
 ## Why
 
@@ -12,14 +14,15 @@ Payments, reports, emails, file processing and data syncs are slow or failure-pr
 inside the main application makes it slow and unreliable too. Pulse moves that work to separate
 workers and takes care of retries, scheduling and recovery.
 
-## Planned features
+## Features
 
 - **Tasks:** priorities, delayed starts, cancellation and idempotent submission
 - **Reliability:** retries with backoff, worker heartbeats, crash recovery and a dead-letter queue
 - **Schedules:** cron expressions with time zones and no duplicate runs
 - **Workflows:** tasks with dependencies, run as a directed acyclic graph (DAG)
-- **Dashboard:** live task status, worker health and workflow graphs
-- **Monitoring:** Prometheus metrics and Grafana dashboards
+- **Dashboard:** live task status, run times, worker health, workflow graphs and replaying failed
+  tasks
+- **Monitoring (planned):** Prometheus metrics and Grafana dashboards
 
 ## Architecture
 
@@ -34,7 +37,7 @@ flowchart TD
     Streams --> W2[Go worker 2]
     Streams --> W3[Go worker N]
     W1 & W2 & W3 <-->|claims, leases, results| PG
-    W1 & W2 & W3 -->|task events| PubSub[Redis Pub/Sub]
+    W1 & W2 & W3 & Scheduler -->|something changed| PubSub[Redis Pub/Sub]
     PubSub --> API
 ```
 
@@ -96,9 +99,10 @@ Start each service in its own terminal. You can run several workers and schedule
 npm run start:api
 npm run start:scheduler
 npm run start:worker
+npm run start:web                # the dashboard, at http://localhost:5173
 ```
 
-Then submit a task, with your key in `PULSE_API_KEY`:
+Sign in to the dashboard with your API key. Then submit a task, with your key in `PULSE_API_KEY`:
 
 ```sh
 curl http://localhost:3000/tasks \
@@ -129,6 +133,10 @@ curl http://localhost:3000/tasks \
 | `GET /runs`              | List runs, filtered by `workflowId` or `status`                      |
 | `POST /runs/:id/cancel`  | Cancel a run and every step that has not finished                    |
 | `GET /runs/:id`          | Get a run and the state of its steps                                 |
+| `GET /workers`           | List workers and whether they are online                             |
+| `GET /stats/current`     | Count tasks by their current status                                  |
+| `GET /stats/history`     | Outcomes and run times over a `range` of `1h`, `24h` or `7d`         |
+| `GET /live`              | A WebSocket that says when to load data again                        |
 | `GET /health`            | Check that the API can reach the database. Needs no API key          |
 
 ### Task types
