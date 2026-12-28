@@ -31,16 +31,17 @@ type Message struct {
 	id     string
 }
 
-// Queue is not safe for concurrent reads. Ack may be called at any time.
+// Queue is not safe for concurrent reads. Ack and AnnounceChange may be called at any time.
 type Queue struct {
 	rdb      *redis.Client
 	consumer string
 	turn     int
+	changed  chan struct{}
 }
 
 // New creates the consumer group if needed. The consumer name must be unique to this worker.
 func New(ctx context.Context, rdb *redis.Client, consumer string) (*Queue, error) {
-	q := &Queue{rdb: rdb, consumer: consumer}
+	q := &Queue{rdb: rdb, consumer: consumer, changed: make(chan struct{}, 1)}
 	if err := q.createGroups(ctx); err != nil {
 		return nil, err
 	}
