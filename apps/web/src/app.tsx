@@ -2,10 +2,12 @@ import { Route, Routes } from 'react-router';
 import { Layout } from './components/layout.js';
 import { NotFoundPage } from './pages/not-found.js';
 import { OverviewPage } from './pages/overview.js';
+import { RunPage } from './pages/run.js';
 import { SchedulesPage } from './pages/schedules.js';
 import { TaskPage } from './pages/task.js';
 import { TasksPage } from './pages/tasks.js';
 import { WorkersPage } from './pages/workers.js';
+import { WorkflowsPage } from './pages/workflows.js';
 import { Session } from './session.js';
 
 export function App() {
@@ -17,6 +19,8 @@ export function App() {
             <Route index element={<OverviewPage />} />
             <Route path="tasks" element={<TasksPage />} />
             <Route path="tasks/:id" element={<TaskPage />} />
+            <Route path="workflows" element={<WorkflowsPage />} />
+            <Route path="runs/:id" element={<RunPage />} />
             <Route path="schedules" element={<SchedulesPage />} />
             <Route path="workers" element={<WorkersPage />} />
             <Route path="*" element={<NotFoundPage />} />
