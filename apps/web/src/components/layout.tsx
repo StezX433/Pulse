@@ -1,4 +1,5 @@
 import { NavLink, Outlet } from 'react-router';
+import { useLiveUpdates } from '../api/live.js';
 import { Logo } from './logo.js';
 
 const LINKS = [
@@ -7,6 +8,7 @@ const LINKS = [
 ];
 
 export function Layout({ onSignOut }: { onSignOut: () => void }) {
+  const isLive = useLiveUpdates();
   return (
     <>
       <header className="top-bar">
@@ -18,6 +20,9 @@ export function Layout({ onSignOut }: { onSignOut: () => void }) {
             </NavLink>
           ))}
         </nav>
+        <span className={isLive ? 'connection live' : 'connection'} role="status">
+          {isLive ? 'Live' : 'Connecting…'}
+        </span>
         <button className="quiet" onClick={onSignOut}>
           Sign out
         </button>

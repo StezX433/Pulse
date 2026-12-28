@@ -46,10 +46,31 @@ function jsonResponse(body: object, status: number) {
   return new Response(JSON.stringify(body), { status });
 }
 
+/** Does nothing by itself. Tests call its handlers. */
+export class FakeWebSocket {
+  static all: FakeWebSocket[] = [];
+  onopen: (() => void) | null = null;
+  onmessage: (() => void) | null = null;
+  onclose: (() => void) | null = null;
+  readonly sent: string[] = [];
+
+  constructor() {
+    FakeWebSocket.all.push(this);
+  }
+  send(message: string) {
+    this.sent.push(message);
+  }
+  close() {
+    // The dashboard stops listening before it closes a connection.
+  }
+}
+
 /** Call this in each test file. Starts every test signed in, unless told otherwise. */
 export function setUpApp({ signedIn = true } = {}) {
   beforeEach(() => {
     localStorage.clear();
+    FakeWebSocket.all = [];
+    vi.stubGlobal('WebSocket', FakeWebSocket);
     if (signedIn) localStorage.setItem('pulse.apiKey', API_KEY);
   });
   afterEach(() => {

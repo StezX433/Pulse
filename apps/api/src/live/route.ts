@@ -7,7 +7,8 @@ import { isActiveApiKey } from '../auth/keys.js';
 import type { Changes } from './changes.js';
 import { throttle } from './throttle.js';
 
-const SEND_INTERVAL_MS = 250;
+/** A single change is reported at once. When there are many, clients should not reload all the time. */
+const SEND_INTERVAL_MS = 1_000;
 const SIGN_IN_TIMEOUT_MS = 5_000;
 const PING_INTERVAL_MS = 30_000;
 
