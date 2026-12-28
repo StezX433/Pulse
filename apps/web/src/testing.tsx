@@ -1,3 +1,4 @@
+import type { TaskSummary } from '@pulse/api/types';
 import { cleanup, render } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, vi } from 'vitest';
@@ -55,4 +56,30 @@ export function setUpApp({ signedIn = true } = {}) {
     cleanup();
     vi.unstubAllGlobals();
   });
+}
+
+export function makeTask(changes: Partial<TaskSummary> = {}): TaskSummary {
+  return {
+    id: '7d9f2c1e-0000-4000-8000-000000000001',
+    type: 'echo',
+    priority: 'default',
+    status: 'COMPLETED',
+    runAt: '2026-01-01T10:00:00.000Z',
+    attempt: 1,
+    maxAttempts: 3,
+    timeoutSeconds: 300,
+    error: null,
+    workerId: null,
+    scheduleId: null,
+    scheduledFor: null,
+    workflowRunId: null,
+    workflowStep: null,
+    createdAt: '2026-01-01T10:00:00.000Z',
+    updatedAt: '2026-01-01T10:00:00.000Z',
+    queuedAt: null,
+    startedAt: null,
+    cancelRequestedAt: null,
+    finishedAt: null,
+    ...changes,
+  };
 }

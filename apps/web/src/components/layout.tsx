@@ -1,7 +1,10 @@
 import { NavLink, Outlet } from 'react-router';
 import { Logo } from './logo.js';
 
-const LINKS = [{ to: '/', label: 'Overview' }];
+const LINKS = [
+  { to: '/', label: 'Overview' },
+  { to: '/tasks', label: 'Tasks' },
+];
 
 export function Layout({ onSignOut }: { onSignOut: () => void }) {
   return (
