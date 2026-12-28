@@ -81,7 +81,9 @@ func run() error {
 		}()
 	}
 
-	err = engine.New(tasks, store.New(db, name), handler.Builtin(), measurements, log, engine.Config{
+	handlers := handler.Builtin()
+	handlers["http"] = handler.HTTP(cfg.HTTPAllowedHosts)
+	err = engine.New(tasks, store.New(db, name), handlers, measurements, log, engine.Config{
 		Concurrency:   cfg.Concurrency,
 		Lease:         cfg.Lease,
 		ShutdownGrace: cfg.ShutdownGrace,
